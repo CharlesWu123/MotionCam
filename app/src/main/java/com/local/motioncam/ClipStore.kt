@@ -43,6 +43,11 @@ object ClipStore {
 
     fun clearCache(context: Context) {
         cacheDir(context).listFiles()?.forEach { it.delete() }
+        // 清掉录像已被删除（如手动删文件）后残留的缩略图和运动记录
+        val clips = list(context).map { it.nameWithoutExtension }.toSet()
+        dir(context).listFiles { f -> f.name.endsWith(".json") || f.name.endsWith(".jpg") }
+            ?.filter { it.nameWithoutExtension !in clips }
+            ?.forEach { it.delete() }
     }
 
     /** 按时间从新到旧 */
@@ -89,16 +94,18 @@ object ClipStore {
             if (total + reserveBytes <= maxBytes && free >= reserveBytes + MIN_FREE_BYTES) break
             val size = f.length()
             if (f.delete()) {
+                ClipMeta.deleteFor(f)
                 total -= size
                 free += size
                 deleted++
             }
         }
+        if (deleted > 0) RunLog.add(context, RunLog.Kind.OVERWRITE, "循环覆盖删除最旧的 $deleted 段录像")
         return deleted
     }
 
     fun delete(context: Context, files: Collection<File>): Int {
-        val n = files.count { it.delete() }
+        val n = files.count { f -> f.delete().also { if (it) ClipMeta.deleteFor(f) } }
         setLocked(context, files, false)
         return n
     }

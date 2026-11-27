@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Bundle
 import android.util.LruCache
@@ -145,8 +144,9 @@ class ClipListActivity : AppCompatActivity() {
     private fun refreshTimeline() {
         timeline.items = dayClips().mapNotNull { f ->
             val start = ClipStore.startDate(f) ?: return@mapNotNull null
-            val dur = (durations[f.absolutePath] ?: 30_000L) / 60_000f
-            TimelineView.Item(TimelineView.minuteOfDay(start.time), dur, f.name in locked, f)
+            // 时长优先用已读到的真实值，其次用保存时写下的记录，都没有时按 10 秒估算
+            val ms = durations[f.absolutePath] ?: ClipMeta.read(f)?.durationMs?.takeIf { it > 0 } ?: 10_000L
+            TimelineView.Item(TimelineView.minuteOfDay(start.time), ms / 60_000f, f.name in locked, f)
         }
     }
 
@@ -353,22 +353,5 @@ class ClipListActivity : AppCompatActivity() {
         return String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
     }
 
-    private fun readMedia(f: File): Pair<Bitmap?, Long> {
-        val r = MediaMetadataRetriever()
-        return try {
-            r.setDataSource(f.absolutePath)
-            val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L
-            val frameAt = minOf(1_000_000L, ms * 1000 / 2)
-            val bmp = if (Build.VERSION.SDK_INT >= 27) {
-                r.getScaledFrameAtTime(frameAt, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 270)
-            } else {
-                r.getFrameAtTime(frameAt)?.let { Bitmap.createScaledBitmap(it, 480, it.height * 480 / it.width, true) }
-            }
-            bmp to ms
-        } catch (e: Exception) {
-            null to 0L
-        } finally {
-            r.release()
-        }
-    }
+    private fun readMedia(f: File): Pair<Bitmap?, Long> = ClipMeta.thumbnail(f)
 }

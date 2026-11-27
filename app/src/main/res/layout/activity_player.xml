@@ -11,6 +11,13 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center" />
 
+    <!-- 运动框，尺寸在代码里跟随 videoView 的实际画面大小 -->
+    <com.local.motioncam.MotionBoxView
+        android:id="@+id/motionBox"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_gravity="center" />
+
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="match_parent"

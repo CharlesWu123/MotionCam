@@ -281,6 +281,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun setupRunning() {
         switch(R.id.thermalSwitch, settings.thermalProtect) { settings.thermalProtect = it }
+        switch(R.id.lowBatterySwitch, settings.lowBatteryProtect) { settings.lowBatteryProtect = it }
+        findViewById<MaterialButton>(R.id.runLogButton).setOnClickListener { showRunLog() }
         switch(R.id.recoverSwitch, settings.autoRecover) { settings.autoRecover = it }
         switch(R.id.bootSwitch, settings.autoStartOnBoot) { settings.autoStartOnBoot = it }
         findViewById<MaterialButton>(R.id.overlayButton).setOnClickListener {
@@ -297,6 +299,26 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun showRunLog() {
+        val entries = RunLog.read(this)
+        val text = if (entries.isEmpty()) getString(R.string.run_log_empty)
+        else entries.joinToString("\n") { RunLog.format(it) }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val view = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextIsSelectable(true)
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.run_log_title)
+            .setView(android.widget.ScrollView(this).apply { addView(view) })
+            .setPositiveButton(R.string.ok, null)
+            .setNeutralButton(R.string.run_log_clear) { _, _ -> RunLog.clear(this) }
+            .show()
     }
 
     private fun refreshRunningButtons() {

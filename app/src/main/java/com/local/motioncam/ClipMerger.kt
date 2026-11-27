@@ -14,7 +14,11 @@ import java.nio.ByteBuffer
  */
 object ClipMerger {
 
-    class Part(val file: File, val fromUs: Long = 0, val toUs: Long = Long.MAX_VALUE)
+    class Part(val file: File, val fromUs: Long = 0, val toUs: Long = Long.MAX_VALUE) {
+        /** 合并后填入：本段实际从源文件哪个时间开始（对齐到关键帧），以及在输出文件里的起始时间 */
+        var srcStartUs = 0L
+        var outStartUs = 0L
+    }
 
     fun durationUs(file: File): Long {
         val r = MediaMetadataRetriever()
@@ -90,6 +94,8 @@ object ClipMerger {
                     ex.advance()
                 }
                 ex.release()
+                part.srcStartUs = maxOf(0L, startUs)
+                part.outStartUs = offsetUs
                 offsetUs += lastUs + FRAME_GAP_US
             }
             muxer.stop()

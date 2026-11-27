@@ -48,6 +48,10 @@ class EventRecorder(
         var previous: File? = null
         /** 事件结束时刻（移动停止 + 保留时长），用于把片段尾部精确裁掉 */
         var endAt = 0L
+        /** 运动框记录：t 为距本段开头的毫秒数 */
+        val marks = ArrayList<ClipMeta.Mark>()
+        var rotation = 0
+        var aspect = 4f / 3f
     }
 
     var capture: VideoCapture<Recorder>? = null
@@ -88,6 +92,19 @@ class EventRecorder(
             callback.onEventStarted()
             callback.onRecordingChanged()
         }
+    }
+
+    /** 记录当前事件段的运动框（分析图像坐标），最多每 MARK_INTERVAL_MS 记一次 */
+    fun onMotionBox(box: FloatArray, rotation: Int, aspect: Float) {
+        val c = current ?: return
+        if (!c.isEvent) return
+        val t = SystemClock.elapsedRealtime() - c.startedAt
+        val last = c.marks.lastOrNull()
+        if (last != null && t - last.t < MARK_INTERVAL_MS) return
+        if (c.marks.size >= MAX_MARKS) return
+        c.rotation = rotation
+        c.aspect = aspect
+        c.marks.add(ClipMeta.Mark(t, box.copyOf()))
     }
 
     /** 每秒调用一次 */
@@ -211,7 +228,7 @@ class EventRecorder(
         }
     }
 
-    /** 后台线程：把预录素材和事件段拼成最终片段 */
+    /** 后台线程：把预录素材和事件段拼成最终片段，并写入运动框记录和缩略图 */
     private fun buildClip(seg: Segment, pre: Long): File? {
         val parts = ArrayList<ClipMerger.Part>()
         var wallStart = seg.wallStart
@@ -241,6 +258,18 @@ class EventRecorder(
         val result = if (ok) out else if (seg.file.renameTo(out)) out else null
         seg.file.delete()
         prev?.delete()
+        if (result != null) {
+            // 事件段在输出文件里的位置：合并时以实际对齐到的关键帧为准；直接改名或合并失败时就是原文件
+            val segPart = parts.last()
+            val shift = if (ok && !noTrim) (segPart.outStartUs - segPart.srcStartUs) / 1000 else 0L
+            val duration = ClipMeta.durationMs(result)
+            val marks = seg.marks.mapNotNull { m ->
+                val t = m.t + shift
+                if (t < 0 || (duration > 0 && t > duration)) null else ClipMeta.Mark(t, m.box)
+            }
+            ClipMeta.write(result, ClipMeta.Meta(duration, seg.rotation, seg.aspect, marks))
+            ClipMeta.makeThumbnail(result, marks.firstOrNull()?.t)
+        }
         return result
     }
 
@@ -254,5 +283,8 @@ class EventRecorder(
         private const val MIN_TAIL_MS = 1_000L
         /** 单个事件片段最长时长（持续移动时每 60 秒自动切段保存，回放里立刻可见） */
         const val MAX_CLIP_MS = 60_000L
+        /** 运动框记录间隔与单段上限 */
+        private const val MARK_INTERVAL_MS = 400L
+        private const val MAX_MARKS = 300
     }
 }

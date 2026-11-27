@@ -2,6 +2,7 @@ package com.local.motioncam
 
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -48,9 +49,14 @@ class PlayerActivity : AppCompatActivity() {
                 seekBar.progress = video.currentPosition
                 posText.text = fmt(video.currentPosition)
             }
+            if (player != null) showBoxAt(video.currentPosition.toLong())
             handler.postDelayed(this, 200)
         }
     }
+
+    /** 当前片段的运动框（已换算到录像画面坐标），按时间排序 */
+    private var marks: List<Pair<Long, FloatArray>> = emptyList()
+    private lateinit var boxView: MotionBoxView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,6 +75,16 @@ class PlayerActivity : AppCompatActivity() {
         lockButton = findViewById(R.id.lockButton)
         titleText = findViewById(R.id.playerTitle)
         sub = findViewById(R.id.playerSub)
+        boxView = findViewById(R.id.motionBox)
+        // 运动框覆盖层跟随视频画面的实际大小（两者都居中）
+        video.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val lp = boxView.layoutParams
+            if (lp.width != v.width || lp.height != v.height) {
+                lp.width = v.width
+                lp.height = v.height
+                boxView.layoutParams = lp
+            }
+        }
 
         findViewById<MaterialButton>(R.id.backButton).setOnClickListener { finish() }
         playButton.setOnClickListener { if (video.isPlaying) pause() else play() }
@@ -142,7 +158,41 @@ class PlayerActivity : AppCompatActivity() {
         sub.text = getString(R.string.player_sub_fmt, index + 1, playlist.size, ClipStore.formatSize(f.length()))
         updateLockIcon()
         frameMs = readFrameMs(f)
+        marks = emptyList()
+        boxView.show(null)
+        io.execute {
+            val m = loadMarks(f)
+            runOnUiThread { if (index in playlist.indices && current() == f) marks = m }
+        }
         video.setVideoURI(Uri.fromFile(f))
+    }
+
+    /** 读取保存时记录的运动框，换算到录像画面坐标 */
+    private fun loadMarks(f: File): List<Pair<Long, FloatArray>> {
+        val meta = ClipMeta.read(f) ?: return emptyList()
+        if (meta.marks.isEmpty()) return emptyList()
+        val r = MediaMetadataRetriever()
+        val aspect = try {
+            r.setDataSource(f.absolutePath)
+            val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloat() ?: 0f
+            val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloat() ?: 0f
+            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toInt() ?: 0
+            if (w <= 0f || h <= 0f) return emptyList()
+            if (rot == 90 || rot == 270) h / w else w / h
+        } catch (e: Exception) {
+            return emptyList()
+        } finally {
+            r.release()
+        }
+        return meta.marks.mapNotNull { m ->
+            BoxMapper.toVideo(m.box, meta.rotation, meta.analysisAspect, aspect)?.let { m.t to it }
+        }.sortedBy { it.first }
+    }
+
+    /** 显示离当前播放位置最近（±MARK_WINDOW_MS 内）的运动框 */
+    private fun showBoxAt(posMs: Long) {
+        val best = marks.minByOrNull { kotlin.math.abs(it.first - posMs) }
+        boxView.show(best?.takeIf { kotlin.math.abs(it.first - posMs) <= MARK_WINDOW_MS }?.second)
     }
 
     private fun play() {
@@ -255,5 +305,6 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST = "playlist"
         const val EXTRA_INDEX = "index"
         private val SPEEDS = floatArrayOf(0.5f, 1f, 2f, 4f, 8f)
+        private const val MARK_WINDOW_MS = 500L
     }
 }

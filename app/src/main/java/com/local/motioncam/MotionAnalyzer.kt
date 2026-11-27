@@ -40,6 +40,35 @@ class MotionAnalyzer(
     @Volatile
     var mirror: Boolean = false
 
+    /** 事件录像中提高分析频率（100ms 一帧），结束判断和尾部裁剪更准 */
+    @Volatile
+    var fastMode: Boolean = false
+
+    /** 弱光模式：画面平均亮度低时提高差分阈值，避免传感器噪点误触发 */
+    @Volatile
+    var lowLight: Boolean = false
+        private set
+
+    /**
+     * 最近一次移动目标的外接框，分析图像（传感器方向、未旋转）坐标 0~1：left, top, right, bottom；
+     * 没有移动时为 null。换算到录像画面用 [BoxMapper]。
+     */
+    @Volatile
+    var lastBox: FloatArray? = null
+        private set
+
+    /** 最近一帧的旋转角度和宽高比（宽/高，传感器方向），换算运动框用 */
+    @Volatile
+    var frameRotation: Int = 0
+        private set
+    @Volatile
+    var frameAspect: Float = 4f / 3f
+        private set
+
+    private var baseDiff = BASE_DIFF
+    private var frameDiffBase = FRAME_DIFF_BASE
+    private val blobBox = IntArray(4)
+
     private val excluded = BooleanArray(n)
     private var maskKey = ""
 
@@ -73,9 +102,13 @@ class MotionAnalyzer(
     /** 分析一帧但不关闭 image，方便调用方继续使用同一帧（如局域网实时画面） */
     fun process(image: ImageProxy) {
         val now = System.currentTimeMillis()
-        if (now - lastAnalyzedAt < FRAME_INTERVAL_MS) return
+        val interval = if (fastMode) FAST_INTERVAL_MS else FRAME_INTERVAL_MS
+        if (now - lastAnalyzedAt < interval) return
         lastAnalyzedAt = now
-        updateMask(image.imageInfo.rotationDegrees)
+        val rotation = image.imageInfo.rotationDegrees
+        frameRotation = rotation
+        if (image.height > 0) frameAspect = image.width.toFloat() / image.height
+        updateMask(rotation)
 
         val w = image.width
         val h = image.height
@@ -96,12 +129,18 @@ class MotionAnalyzer(
 
         if (warmupFrames > 0) {
             warmupFrames--
+            lastBox = null
             listener(false, 0f)
             return
         }
         val ratio = largest.toFloat() / n
         hitStreak = if (ratio >= areaThreshold) hitStreak + 1 else 0
-        listener(hitStreak >= CONFIRM_FRAMES, ratio)
+        val motion = hitStreak >= CONFIRM_FRAMES
+        lastBox = if (motion) floatArrayOf(
+            blobBox[0].toFloat() / GRID_W, blobBox[1].toFloat() / GRID_H,
+            (blobBox[2] + 1).toFloat() / GRID_W, (blobBox[3] + 1).toFloat() / GRID_H
+        ) else null
+        listener(motion, ratio)
     }
 
     /** 把竖屏坐标下的屏蔽网格换算到分析图像（传感器方向）的格子上 */
@@ -114,15 +153,7 @@ class MotionAnalyzer(
         val rows = Settings.ZONE_ROWS
         val valid = mask.length == cols * rows
         for (gy in 0 until GRID_H) for (gx in 0 until GRID_W) {
-            val bx = (gx + 0.5f) / GRID_W
-            val by = (gy + 0.5f) / GRID_H
-            // 图像顺时针旋转 rotation 度后才是屏幕上看到的方向
-            var (ux, uy) = when (rotation) {
-                90 -> (1 - by) to bx
-                180 -> (1 - bx) to (1 - by)
-                270 -> by to (1 - bx)
-                else -> bx to by
-            }
+            var (ux, uy) = BoxMapper.toUpright((gx + 0.5f) / GRID_W, (gy + 0.5f) / GRID_H, rotation)
             if (mirror) ux = 1 - ux
             val c = (ux * cols).toInt().coerceIn(0, cols - 1)
             val r = (uy * rows).toInt().coerceIn(0, rows - 1)
@@ -149,6 +180,13 @@ class MotionAnalyzer(
             sumBg += model[i]
             sumPrev += prevFrame[i]
         }
+        // 弱光：平均亮度低于 LOW_LIGHT_ON 进入，高于 LOW_LIGHT_OFF 退出（带回差，避免来回切换）
+        val mean = (sumCur / n).toFloat()
+        if (!lowLight && mean < LOW_LIGHT_ON) lowLight = true
+        else if (lowLight && mean > LOW_LIGHT_OFF) lowLight = false
+        val noise = if (lowLight) LOW_LIGHT_NOISE_SCALE else 1f
+        baseDiff = BASE_DIFF * noise
+        frameDiffBase = FRAME_DIFF_BASE * noise
         val gainBg = if (sumBg > 0) (sumCur / sumBg).toFloat().coerceIn(0.3f, 3f) else 1f
         val gainPrev = if (sumPrev > 0) (sumCur / sumPrev).toFloat().coerceIn(0.3f, 3f) else 1f
 
@@ -162,7 +200,7 @@ class MotionAnalyzer(
 
             val expectedBg = model[i] * gainBg
             val diffBg = abs(cur[i] - expectedBg)
-            val thresholdBg = BASE_DIFF + REL_DIFF * expectedBg
+            val thresholdBg = baseDiff + REL_DIFF * expectedBg
             if (diffBg <= thresholdBg) continue
             if (x == 0 || y == 0 || x == GRID_W - 1 || y == GRID_H - 1) continue
 
@@ -172,7 +210,7 @@ class MotionAnalyzer(
                 // 相对上一帧也发生明显变化，才算"正在动"（而非停留在画面里的静止残留物体）
                 val expectedPrev = prevFrame[i] * gainPrev
                 val diffPrev = abs(cur[i] - expectedPrev)
-                val thresholdPrev = FRAME_DIFF_BASE + FRAME_DIFF_REL * expectedPrev
+                val thresholdPrev = frameDiffBase + FRAME_DIFF_REL * expectedPrev
                 if (diffPrev > thresholdPrev) {
                     moving[i] = true
                 }
@@ -287,7 +325,7 @@ class MotionAnalyzer(
             mb += model[j]
             val expected = model[j] * gain
             // 只看同样发生了变化的邻居；没变的邻居在阴影边缘外侧，不参与比较
-            if (abs(cur[j] - expected) <= BASE_DIFF + REL_DIFF * expected) continue
+            if (abs(cur[j] - expected) <= baseDiff + REL_DIFF * expected) continue
             val r = (cur[j] + 1f) / (expected + 1f)
             if (r < rMin) rMin = r
             if (r > rMax) rMax = r
@@ -320,6 +358,7 @@ class MotionAnalyzer(
             var head = 0
             var tail = 0
             var movingCount = 0
+            var bx0 = GRID_W; var by0 = GRID_H; var bx1 = -1; var by1 = -1
             queue[tail++] = start
             visited[start] = true
             while (head < tail) {
@@ -327,6 +366,10 @@ class MotionAnalyzer(
                 if (moving[i]) movingCount++
                 val x = i % GRID_W
                 val y = i / GRID_W
+                if (x < bx0) bx0 = x
+                if (x > bx1) bx1 = x
+                if (y < by0) by0 = y
+                if (y > by1) by1 = y
                 for (dy in -1..1) for (dx in -1..1) {
                     val nx = x + dx
                     val ny = y + dy
@@ -340,7 +383,10 @@ class MotionAnalyzer(
             }
             // 目标必须有一定比例的边缘/像素正在动，才算移动物体
             val minMoving = maxOf(MIN_MOVING_CELLS, (tail * MIN_MOVING_RATIO).toInt())
-            if (movingCount >= minMoving && tail > best) best = tail
+            if (movingCount >= minMoving && tail > best) {
+                best = tail
+                blobBox[0] = bx0; blobBox[1] = by0; blobBox[2] = bx1; blobBox[3] = by1
+            }
         }
         return best
     }
@@ -399,11 +445,16 @@ class MotionAnalyzer(
 
     companion object {
         private const val FRAME_INTERVAL_MS = 200L
+        private const val FAST_INTERVAL_MS = 100L
 
         private const val BASE_DIFF = 10f
         private const val REL_DIFF = 0.10f
         private const val FRAME_DIFF_BASE = 8f
         private const val FRAME_DIFF_REL = 0.08f
+        /** 弱光判定（平均亮度 0~255）与噪点阈值放大倍数 */
+        private const val LOW_LIGHT_ON = 40f
+        private const val LOW_LIGHT_OFF = 50f
+        private const val LOW_LIGHT_NOISE_SCALE = 1.8f
         private const val MIN_MOVING_CELLS = 2
         private const val MIN_MOVING_RATIO = 0.05f
 

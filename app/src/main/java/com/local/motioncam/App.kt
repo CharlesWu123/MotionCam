@@ -45,6 +45,7 @@ class App : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
+                RunLog.add(this, RunLog.Kind.CRASH, "${e.javaClass.simpleName}: ${e.message ?: ""}".take(300))
                 val s = Settings(this)
                 if (s.autoRecover && s.armed) scheduleRelaunch(this, 3000)
             } catch (_: Throwable) {

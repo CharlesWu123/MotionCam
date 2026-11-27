@@ -44,7 +44,7 @@
     <string name="storage_warn_fmt">\n注意：上限超过手机剩余空间，实际会在剩余空间不足时提前覆盖</string>
     <string name="hours_fmt">%.1f 小时</string>
     <string name="sensitivity_fmt">灵敏度 %d</string>
-    <string name="sensitivity_hint">按单个移动物体的大小判断，光线明暗变化（开关灯、阴影、光斑）会被忽略。
+    <string name="sensitivity_hint" formatted="false">按单个移动物体的大小判断，光线明暗变化（开关灯、阴影、光斑）会被忽略。
 灵敏度越高，越小的物体也能触发：100 约为画面的 0.02%，1 约为 1%。</string>
     <string name="ok">确定</string>
     <string name="cancel">取消</string>
@@ -54,6 +54,7 @@
     <string name="channel_warn">运行提醒</string>
     <string name="status_scheduled">定时待命</string>
     <string name="degraded_short">过热降画质</string>
+    <string name="degraded_battery_short">低电量降画质</string>
     <string name="exit">退出</string>
     <string name="alert_title">检测到移动</string>
     <string name="alert_text_fmt">%s 检测到移动，正在录像</string>
@@ -63,6 +64,8 @@
     <string name="warn_unplugged_text">长时间监控耗电较快，建议接上充电器</string>
     <string name="warn_unplugged_short">未在充电，长时间监控建议接上充电器</string>
     <string name="warn_degraded_fmt">手机温度偏高（电池 %.1f℃），已临时降到 480P / 15 帧，降温后自动恢复</string>
+    <string name="warn_low_battery_title">电量低，已降低画质</string>
+    <string name="warn_low_battery_text_fmt">电量 %d%% 且未充电，已降到 480P / 15 帧，接上充电器后恢复</string>
     <string name="pre_roll_short_fmt">预录 %d 秒</string>
 
     <!-- 主界面 -->
@@ -78,6 +81,9 @@
     <string name="lock_title">输入 PIN 解锁</string>
     <string name="unlock">解锁</string>
     <string name="pin_wrong">PIN 不正确</string>
+    <string name="pin_wrong_left_fmt">PIN 不正确，再错 %d 次将暂时锁定</string>
+    <string name="pin_locked_fmt">输错次数过多，请 %s 后再试</string>
+    <string name="wait_min_sec_fmt">%1$d 分 %2$d 秒</string>
 
     <!-- 回放 -->
     <string name="clips_summary_fmt">共 %1$d 段 · %2$s · 锁定 %3$d 段 · 长按进入多选</string>
@@ -118,6 +124,12 @@
     <string name="section_run">长时间运行</string>
     <string name="thermal">过热自动降画质</string>
     <string name="thermal_hint">电池温度达到 43℃ 时降到 480P / 15 帧，降到 38℃ 以下恢复</string>
+    <string name="low_battery">低电量保护</string>
+    <string name="low_battery_hint" formatted="false">未充电且电量低于 15% 时降到 480P / 15 帧并发通知，充电或电量回到 20% 以上恢复</string>
+    <string name="run_log">查看运行日志</string>
+    <string name="run_log_title">运行日志</string>
+    <string name="run_log_empty">暂无记录</string>
+    <string name="run_log_clear">清空</string>
     <string name="auto_recover">崩溃后自动恢复监控</string>
     <string name="boot_start">开机自动恢复监控</string>
     <string name="boot_hint">需要授予「显示在其他应用上层」权限，否则开机后会弹通知，点一下恢复。\n华为手机还需在「设置 → 应用和服务 → 应用启动管理」中把本应用改为手动管理，并打开自启动和后台活动</string>

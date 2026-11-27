@@ -22,11 +22,12 @@ input,button{font-size:16px;padding:10px 14px;border-radius:10px;border:0}
 button{background:#4fc3f7;color:#00263a;font-weight:600}
 </style>"""
 
-    fun login(error: Boolean) = """<!doctype html><html><head><meta charset="utf-8"><title>本地监控</title>$STYLE</head>
+    /** error 为 null 时不显示错误；内容是服务端固定文案，不含用户输入 */
+    fun login(error: String?) = """<!doctype html><html><head><meta charset="utf-8"><title>本地监控</title>$STYLE</head>
 <body><div style="max-width:360px;margin:15vh auto;padding:24px" class="card">
 <h2>本地监控</h2><p class="muted">请输入手机 App「设置 → 局域网查看」中显示的访问码</p>
-<form action="/login"><input name="key" autofocus autocomplete="off" style="width:100%;box-sizing:border-box">
-${if (error) "<p style=\"color:#ff5252\">访问码错误</p>" else ""}
+<form action="/login" method="post"><input name="key" type="password" autofocus autocomplete="off" style="width:100%;box-sizing:border-box">
+${if (error != null) "<p style=\"color:#ff5252\">$error</p>" else ""}
 <p><button style="width:100%">进入</button></p></form></div></body></html>"""
 
     fun main() = """<!doctype html><html><head><meta charset="utf-8"><title>本地监控</title>$STYLE</head><body>

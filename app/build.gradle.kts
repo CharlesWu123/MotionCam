@@ -1,7 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// 正式签名：优先读项目根目录的 keystore.properties（本机，不提交），其次读环境变量（GitHub Actions）
+val signingProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signingValue(key: String, env: String): String? =
+    signingProps.getProperty(key) ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "SIGNING_STORE_FILE")
 
 android {
     namespace = "com.local.motioncam"
@@ -11,15 +23,29 @@ android {
         applicationId = "com.local.motioncam"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // 每次发版递增 versionCode，否则部分手机覆盖安装会失败
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    signingConfigs {
+        releaseStoreFile?.let { path ->
+            create("release") {
+                storeFile = rootProject.file(path)
+                storePassword = signingValue("storePassword", "SIGNING_STORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "SIGNING_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "SIGNING_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            // 本地安装用：直接用 debug 签名，免去配置 keystore
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 没配置正式密钥时退回 debug 签名，保证本地也能打出可安装的包
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

@@ -39,6 +39,14 @@ class LanServer(
     @Volatile private var frameSeq = 0L
     @Volatile private var lastFrameAt = 0L
 
+    private class Session(val key: String, val expiresAt: Long)
+    private class Failure(var count: Int = 0, var lockedUntil: Long = 0L)
+
+    /** 会话只存在内存里：服务重启后需要重新输入访问码 */
+    private val sessions = HashMap<String, Session>()
+    private val failures = HashMap<String, Failure>()
+    private val random = java.security.SecureRandom()
+
     val running get() = server != null
 
     fun start() {
@@ -90,32 +98,93 @@ class LanServer(
                     val idx = line.indexOf(':')
                     if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
                 }
-                val target = requestLine.split(" ").getOrNull(1) ?: return
+                val parts = requestLine.split(" ")
+                val method = parts.getOrNull(0) ?: return
+                val target = parts.getOrNull(1) ?: return
                 val path = target.substringBefore('?')
-                val query = parseQuery(target.substringAfter('?', ""))
-                route(path, query, headers, out)
+                val ip = sock.inetAddress.hostAddress ?: ""
+                if (path == "/login") {
+                    login(method, ip, headers, input, out)
+                    return
+                }
+                route(path, headers, out)
             } catch (_: Exception) {
             }
         }
     }
 
-    private fun route(path: String, query: Map<String, String>, headers: Map<String, String>, out: OutputStream) {
-        val key = keyProvider()
-        if (path == "/login") {
-            if (constantEquals(query["key"] ?: "", key)) {
-                writeHead(out, 302, "text/plain", 0, listOf(
-                    "Location: /",
-                    "Set-Cookie: mk=$key; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"
-                ))
-            } else {
-                writeHtml(out, 403, LanPage.login(error = true))
-            }
+    /** 访问码只接受 POST 表单提交（不会留在浏览器历史和地址栏里），按 IP 限制失败次数 */
+    private fun login(method: String, ip: String, headers: Map<String, String>, input: InputStream, out: OutputStream) {
+        if (method != "POST") {
+            writeHtml(out, 200, LanPage.login(error = null))
             return
         }
-        val cookieKey = headers["cookie"]?.split(";")?.map { it.trim() }
-            ?.firstOrNull { it.startsWith("mk=") }?.removePrefix("mk=") ?: ""
-        if (!constantEquals(cookieKey, key)) {
-            if (path == "/") writeHtml(out, 200, LanPage.login(error = false))
+        val now = System.currentTimeMillis()
+        val wait = synchronized(failures) { (failures[ip]?.lockedUntil ?: 0L) - now }
+        if (wait > 0) {
+            writeHtml(out, 429, LanPage.login(error = "尝试次数过多，请 ${(wait + 999) / 1000} 秒后再试"))
+            return
+        }
+        val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 1024) ?: 0
+        val body = ByteArray(len)
+        var read = 0
+        while (read < len) {
+            val n = input.read(body, read, len - read)
+            if (n < 0) break
+            read += n
+        }
+        val key = parseQuery(String(body, 0, read, Charsets.UTF_8))["key"]?.trim() ?: ""
+        val current = keyProvider()
+        if (constantEquals(key, current)) {
+            synchronized(failures) { failures.remove(ip) }
+            val token = newSessionToken()
+            synchronized(sessions) {
+                sessions.entries.removeIf { it.value.expiresAt < now }
+                sessions[token] = Session(current, now + SESSION_MS)
+            }
+            writeHead(out, 303, "text/plain", 0, listOf(
+                "Location: /",
+                "Set-Cookie: $COOKIE=$token; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}"
+            ))
+        } else {
+            val n = synchronized(failures) {
+                val f = failures.getOrPut(ip) { Failure() }
+                f.count++
+                f.lockedUntil = now + Settings.pinLockoutMs(f.count)
+                if (failures.size > 256) failures.entries.removeIf { it.value.lockedUntil < now && it.key != ip }
+                f.count
+            }
+            val left = Settings.PIN_FREE_ATTEMPTS - n
+            writeHtml(out, 403, LanPage.login(
+                error = if (left > 0) "访问码错误，再错 $left 次将暂时锁定" else "访问码错误，已暂时锁定"
+            ))
+        }
+    }
+
+    /** 会话令牌有效：存在、未过期、且签发后访问码没有重新生成过 */
+    private fun validSession(token: String): Boolean {
+        if (token.isEmpty()) return false
+        val key = keyProvider()
+        val now = System.currentTimeMillis()
+        return synchronized(sessions) {
+            val s = sessions[token] ?: return@synchronized false
+            if (s.expiresAt < now || !constantEquals(s.key, key)) {
+                sessions.remove(token)
+                false
+            } else true
+        }
+    }
+
+    private fun newSessionToken(): String {
+        val b = ByteArray(24).also { random.nextBytes(it) }
+        return android.util.Base64.encodeToString(b, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+    }
+
+    private fun route(path: String, headers: Map<String, String>, out: OutputStream) {
+        val token = headers["cookie"]?.split(";")?.map { it.trim() }
+            ?.firstOrNull { it.startsWith("$COOKIE=") }?.removePrefix("$COOKIE=") ?: ""
+        if (!validSession(token)) {
+            if (path == "/") writeHtml(out, 200, LanPage.login(error = null))
             else writeHead(out, 401, "text/plain", 0)
             return
         }
@@ -203,8 +272,8 @@ class LanServer(
 
     private fun writeHead(out: OutputStream, code: Int, type: String, length: Long, extra: List<String> = emptyList()) {
         val reason = when (code) {
-            200 -> "OK"; 206 -> "Partial Content"; 302 -> "Found"; 401 -> "Unauthorized"
-            403 -> "Forbidden"; 404 -> "Not Found"; 416 -> "Range Not Satisfiable"; else -> "OK"
+            200 -> "OK"; 206 -> "Partial Content"; 302 -> "Found"; 303 -> "See Other"; 401 -> "Unauthorized"
+            403 -> "Forbidden"; 404 -> "Not Found"; 416 -> "Range Not Satisfiable"; 429 -> "Too Many Requests"; else -> "OK"
         }
         val sb = StringBuilder("HTTP/1.1 $code $reason\r\nContent-Type: $type\r\nContent-Length: $length\r\n")
         sb.append("Connection: close\r\nX-Content-Type-Options: nosniff\r\n")
@@ -290,6 +359,8 @@ class LanServer(
     companion object {
         const val PORT = 8080
         private const val LIVE_INTERVAL_MS = 200L
+        private const val COOKIE = "ms"
+        private const val SESSION_MS = 30L * 24 * 3600 * 1000
         private val NAME_PATTERN = Regex("^motion_[0-9_]+\\.mp4$")
 
         /** 手机在局域网中的 IPv4 地址 */

@@ -262,6 +262,14 @@
                         android:text="@string/thermal_hint" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/lowBatterySwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/low_battery" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/low_battery_hint" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/recoverSwitch"
                         style="@style/SettingsSwitch"
                         android:text="@string/auto_recover" />
@@ -289,6 +297,14 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:text="@string/ignore_battery_opt" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/runLogButton"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/run_log" />
 
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

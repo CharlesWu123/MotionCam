@@ -97,6 +97,21 @@ class Settings(context: Context) {
         get() = prefs.getString("pin_hash", null)
         set(v) = prefs.edit().putString("pin_hash", v).apply()
 
+    /** 连续输错 PIN 的次数，解锁成功后清零 */
+    var pinFailures: Int
+        get() = prefs.getInt("pin_failures", 0)
+        set(v) = prefs.edit().putInt("pin_failures", v).apply()
+
+    /** PIN 锁定截止时间（System.currentTimeMillis），0 表示未锁定 */
+    var pinLockedUntil: Long
+        get() = prefs.getLong("pin_locked_until", 0L)
+        set(v) = prefs.edit().putLong("pin_locked_until", v).apply()
+
+    /** 电量低于 15% 且未充电时降画质并提醒 */
+    var lowBatteryProtect: Boolean
+        get() = prefs.getBoolean("low_battery", true)
+        set(v) = prefs.edit().putBoolean("low_battery", v).apply()
+
     /** 屏蔽区域：ZONE_COLS x ZONE_ROWS 个字符，'1' 为不检测（竖屏画面坐标） */
     var zoneMask: String
         get() = prefs.getString("zone_mask", null)?.takeIf { it.length == ZONE_COLS * ZONE_ROWS }
@@ -148,6 +163,15 @@ class Settings(context: Context) {
             val r = java.security.SecureRandom()
             return (1..8).map { "abcdefghjkmnpqrstuvwxyz23456789"[r.nextInt(31)] }.joinToString("")
         }
+
+        /** 连续输错 PIN 的锁定时长：前 4 次不锁，第 5 次起 30 秒，之后每次翻倍，最长 1 小时 */
+        fun pinLockoutMs(failures: Int): Long {
+            if (failures < PIN_FREE_ATTEMPTS) return 0L
+            val steps = (failures - PIN_FREE_ATTEMPTS).coerceAtMost(7)
+            return (30_000L shl steps).coerceAtMost(3_600_000L)
+        }
+
+        const val PIN_FREE_ATTEMPTS = 5
 
         fun hashPin(pin: String): String {
             val salt = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }

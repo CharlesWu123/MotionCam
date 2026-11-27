@@ -80,12 +80,19 @@ class MonitorService : LifecycleService() {
         private set
     var cameraError: String? = null
         private set
-    /** 过热降级中 */
+    /** 过热或低电量导致的降级中 */
     var degraded = false
+        private set
+    /** 降级原因 */
+    var hot = false
+        private set
+    var lowBattery = false
         private set
     var charging = true
         private set
     var batteryTempC = 0f
+        private set
+    var batteryPct = -1
         private set
     private var thermalStatus = 0
 
@@ -126,7 +133,12 @@ class MonitorService : LifecycleService() {
         applySettings()
         startCamera()
         // 恢复上次的监控状态（崩溃恢复、开机自启）
-        if (settings.armed) setArmed(true)
+        if (settings.armed) {
+            RunLog.add(this, RunLog.Kind.RECOVER, "监控服务重新启动，恢复上次的监控状态")
+            setArmed(true)
+        } else {
+            RunLog.add(this, RunLog.Kind.START, "监控服务启动")
+        }
         main.post(ticker)
     }
 
@@ -178,6 +190,8 @@ class MonitorService : LifecycleService() {
     }
 
     fun setArmed(value: Boolean) {
+        if (value != armed) RunLog.add(this, if (value) RunLog.Kind.ARM else RunLog.Kind.DISARM,
+            if (value) "开始监控" else "停止监控")
         armed = value
         settings.armed = value
         if (value) {
@@ -305,6 +319,7 @@ class MonitorService : LifecycleService() {
             lastFrameAt = SystemClock.elapsedRealtime()
         } catch (e: Exception) {
             cameraError = e.message ?: e.javaClass.simpleName
+            RunLog.add(this, RunLog.Kind.CAMERA, "相机启动失败：$cameraError")
             recorder.capture = null
             lastFrameAt = SystemClock.elapsedRealtime()
         }
@@ -319,14 +334,22 @@ class MonitorService : LifecycleService() {
 
     private fun onAnalyzed(motion: Boolean, ratio: Float) {
         listeners.forEach { it.onMotion(motion, ratio, analyzer.areaThreshold) }
-        if (motion && armed) recorder.onMotion()
+        if (motion && armed) {
+            recorder.onMotion()
+            analyzer.lastBox?.let { recorder.onMotionBox(it, analyzer.frameRotation, analyzer.frameAspect) }
+        }
+        // 事件录像中提高检测频率，结束判断和尾部裁剪更准
+        analyzer.fastMode = recorder.inEvent
     }
 
     private fun tick() {
         checkSchedule()
         recorder.tick()
+        // 录像中推迟的降级/恢复，录完后补上
+        applyDegrade()
         // 看门狗：10 秒没有画面（相机被占用、出错）就重新绑定
         if (cameraProvider != null && SystemClock.elapsedRealtime() - lastFrameAt > WATCHDOG_MS && !recorder.inEvent) {
+            RunLog.add(this, RunLog.Kind.CAMERA, "10 秒没有画面，重新连接相机")
             bindCamera()
         }
         if (listeners.isNotEmpty()) listeners.forEach { it.onStateChanged() }
@@ -352,10 +375,37 @@ class MonitorService : LifecycleService() {
         override fun onReceive(context: Context, intent: Intent) {
             val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
             batteryTempC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level >= 0 && scale > 0) batteryPct = level * 100 / scale
             if (charging && !plugged && armed) warnUnplugged()
             charging = plugged
+            checkLowBattery()
             checkThermal()
             notifyState()
+        }
+    }
+
+    /** 电量低于 LOW_PCT 且未充电时降画质并提醒；充上电或回到 LOW_PCT_OFF 以上恢复 */
+    private fun checkLowBattery() {
+        val low = settings.lowBatteryProtect && !charging && batteryPct in 0 until LOW_PCT
+        val ok = !settings.lowBatteryProtect || charging || batteryPct >= LOW_PCT_OFF
+        if (!lowBattery && low) {
+            lowBattery = true
+            RunLog.add(this, RunLog.Kind.BATTERY, "电量 $batteryPct%，未充电，降到 480P / 15 帧")
+            val n = NotificationCompat.Builder(this, App.CH_WARN)
+                .setSmallIcon(R.drawable.ic_videocam)
+                .setContentTitle(getString(R.string.warn_low_battery_title))
+                .setContentText(getString(R.string.warn_low_battery_text_fmt, batteryPct))
+                .setAutoCancel(true)
+                .build()
+            try { NotificationManagerCompat.from(this).notify(NOTIFY_BATTERY, n) } catch (_: SecurityException) {}
+            applyDegrade()
+        } else if (lowBattery && ok) {
+            lowBattery = false
+            RunLog.add(this, RunLog.Kind.BATTERY, if (charging) "已接上充电器，恢复画质" else "电量回到 $batteryPct%，恢复画质")
+            NotificationManagerCompat.from(this).cancel(NOTIFY_BATTERY)
+            applyDegrade()
         }
     }
 
@@ -372,21 +422,30 @@ class MonitorService : LifecycleService() {
         try { NotificationManagerCompat.from(this).notify(NOTIFY_WARN, n) } catch (_: SecurityException) {}
     }
 
-    /** 电池温度 ≥ 43℃ 或系统报告严重发热时降画质，降到 ≤ 38℃ 后恢复；有事件在录时等录完再切换 */
+    /** 电池温度 ≥ 43℃ 或系统报告严重发热时降画质，降到 ≤ 38℃ 后恢复 */
     private fun checkThermal() {
         if (!settings.thermalProtect) {
-            if (degraded) setDegraded(false)
+            if (hot) { hot = false; applyDegrade() }
             return
         }
-        val hot = batteryTempC >= HOT_C || thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+        val isHot = batteryTempC >= HOT_C || thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
         val cool = batteryTempC <= COOL_C && thermalStatus < PowerManager.THERMAL_STATUS_MODERATE
-        if (!degraded && hot) setDegraded(true)
-        else if (degraded && cool) setDegraded(false)
+        if (!hot && isHot) {
+            hot = true
+            RunLog.add(this, RunLog.Kind.THERMAL, "电池 %.1f℃，降到 480P / 15 帧".format(batteryTempC))
+            applyDegrade()
+        } else if (hot && cool) {
+            hot = false
+            RunLog.add(this, RunLog.Kind.THERMAL, "电池 %.1f℃，恢复画质".format(batteryTempC))
+            applyDegrade()
+        }
     }
 
-    private fun setDegraded(v: Boolean) {
-        if (recorder.inEvent) return
-        degraded = v
+    /** 过热或低电量任一成立就降画质；有事件在录时等录完（tick 里会再检查）再切换 */
+    private fun applyDegrade() {
+        val want = hot || lowBattery
+        if (want == degraded || recorder.inEvent) return
+        degraded = want
         if (cameraProvider != null) bindCamera()
     }
 
@@ -422,7 +481,7 @@ class MonitorService : LifecycleService() {
             armed -> getString(R.string.status_armed)
             settings.scheduleEnabled -> getString(R.string.status_scheduled)
             else -> getString(R.string.status_idle)
-        } + if (degraded) " · " + getString(R.string.degraded_short) else ""
+        } + if (degraded) " · " + getString(if (hot) R.string.degraded_short else R.string.degraded_battery_short) else ""
         fun action(action: String, req: Int) = PendingIntent.getService(
             this, req, Intent(this, MonitorService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE
         )
@@ -457,8 +516,11 @@ class MonitorService : LifecycleService() {
         const val ACTION_EXIT = "com.local.motioncam.EXIT"
         private const val NOTIFY_SERVICE = 1
         private const val NOTIFY_WARN = 4
+        private const val NOTIFY_BATTERY = 5
         private const val WATCHDOG_MS = 10_000L
         private const val HOT_C = 43f
         private const val COOL_C = 38f
+        private const val LOW_PCT = 15
+        private const val LOW_PCT_OFF = 20
     }
 }

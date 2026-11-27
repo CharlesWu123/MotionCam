@@ -200,7 +200,8 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
 
         val warnings = mutableListOf<String>()
         s.cameraError?.let { warnings.add(getString(R.string.camera_error, it)) }
-        if (s.degraded) warnings.add(getString(R.string.warn_degraded_fmt, s.batteryTempC))
+        if (s.degraded && s.hot) warnings.add(getString(R.string.warn_degraded_fmt, s.batteryTempC))
+        if (s.degraded && s.lowBattery) warnings.add(getString(R.string.warn_low_battery_text_fmt, s.batteryPct))
         if (!s.charging && s.armed) warnings.add(getString(R.string.warn_unplugged_short))
         bannerText.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
         bannerText.text = warnings.joinToString("\n")

@@ -131,6 +131,45 @@ class MotionAnalyzerTest {
         }
     }
 
+    @Test fun lowLightNoiseIgnored() {
+        // 暗光（平均亮度约 25）下噪点更大，静止画面不应误触发
+        var detected = false
+        val a = MotionAnalyzer { motion, _ -> if (motion) detected = true }
+        a.areaThreshold = MotionAnalyzer.thresholdForSensitivity(100)
+        val dark = { noisyDark() }
+        repeat(20) { a.analyzeNow(dark()) }
+        detected = false
+        repeat(8) { a.analyzeNow(dark()) }
+        assertTrue(a.lowLight)
+        assertFalse(detected)
+    }
+
+    /** 暗场景：亮度缩到 0.2 倍，叠加 ±10 的噪点 */
+    private fun noisyDark(): ImageProxy {
+        val y = ByteArray(w * h)
+        for (i in 0 until w * h) y[i] = (sceneY[i] * 0.2f + rnd.nextInt(-10, 11)).toInt().coerceIn(0, 255).toByte()
+        val u = ByteArray(w * h / 4) { 128.toByte() }
+        val v = ByteArray(w * h / 4) { 128.toByte() }
+        return FakeImage(w, h, listOf(Plane(y, w), Plane(u, w / 2), Plane(v, w / 2)))
+    }
+
+    @Test fun motionBoxCoversObject() {
+        var box: FloatArray? = null
+        val a = MotionAnalyzer { motion, _ -> }
+        a.areaThreshold = MotionAnalyzer.thresholdForSensitivity(80)
+        repeat(20) { a.analyzeNow(frame()) }
+        for (k in 0 until 4) {
+            a.analyzeNow(frame(obj = Box(60 + k * 8, 200, 100 + k * 8, 240)))
+            a.lastBox?.let { box = it }
+        }
+        val b = box!!
+        // 物体在 x 84~124、y 200~240（640x480），框应大致覆盖这块区域
+        assertTrue("left=${b[0]}", b[0] in 0.08f..0.15f)
+        assertTrue("right=${b[2]}", b[2] in 0.16f..0.22f)
+        assertTrue("top=${b[1]}", b[1] in 0.38f..0.43f)
+        assertTrue("bottom=${b[3]}", b[3] in 0.49f..0.53f)
+    }
+
     @Test fun stoppedObjectStopsTriggering() {
         var lastMotion = false
         val a = MotionAnalyzer { motion, _ -> lastMotion = motion }
