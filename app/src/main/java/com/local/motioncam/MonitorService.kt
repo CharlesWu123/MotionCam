@@ -1,0 +1,464 @@
+package com.local.motioncam
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.Binder
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+import androidx.camera.effects.OverlayEffect
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import java.io.File
+import java.util.Calendar
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * 监控前台服务：持有相机、移动检测、录像、提醒、局域网服务。
+ * 界面只是可选的"预览窗口"，退到后台或熄屏后监控照常进行。
+ */
+class MonitorService : LifecycleService() {
+
+    interface Listener {
+        fun onStateChanged()
+        fun onMotion(motion: Boolean, ratio: Float, threshold: Float)
+    }
+
+    inner class LocalBinder : Binder() {
+        val service get() = this@MonitorService
+    }
+
+    lateinit var settings: Settings
+        private set
+    private val main = Handler(Looper.getMainLooper())
+    private val listeners = LinkedHashSet<Listener>()
+    private lateinit var analysisExecutor: ExecutorService
+    private lateinit var recorder: EventRecorder
+    private lateinit var alerts: Alerts
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var preview: Preview? = null
+    private var previewSurface: Preview.SurfaceProvider? = null
+    private var watermarkEffect: OverlayEffect? = null
+    private var boundSignature: String? = null
+    @Volatile private var lastFrameAt = 0L
+    private var lan: LanServer? = null
+    private var lastSchedule: Boolean? = null
+    private var uiAttached = false
+    private var lastUnpluggedWarnAt = 0L
+
+    var armed = false
+        private set
+    var cameraError: String? = null
+        private set
+    /** 过热降级中 */
+    var degraded = false
+        private set
+    var charging = true
+        private set
+    var batteryTempC = 0f
+        private set
+    private var thermalStatus = 0
+
+    val recording get() = recorder.recording
+    val inEvent get() = recorder.inEvent
+    val lanUrl get() = if (lan?.running == true) LanServer.localIp()?.let { "http://$it:${LanServer.PORT}" } else null
+
+    private val analyzer = MotionAnalyzer { motion, ratio ->
+        main.post { onAnalyzed(motion, ratio) }
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            tick()
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        settings = Settings(this)
+        analysisExecutor = Executors.newSingleThreadExecutor()
+        alerts = Alerts(this, settings)
+        recorder = EventRecorder(this, settings, object : EventRecorder.Callback {
+            override fun onRecordingChanged() = notifyState()
+            override fun onEventStarted() = alerts.onEvent()
+            override fun onClipSaved(file: File) = notifyState()
+        })
+        startInForeground()
+        ClipStore.clearCache(this)
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (Build.VERSION.SDK_INT >= 29) {
+            getSystemService(PowerManager::class.java).addThermalStatusListener(ContextCompat.getMainExecutor(this)) {
+                thermalStatus = it
+                checkThermal()
+            }
+        }
+        applySettings()
+        startCamera()
+        // 恢复上次的监控状态（崩溃恢复、开机自启）
+        if (settings.armed) setArmed(true)
+        main.post(ticker)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            ACTION_TOGGLE -> setArmed(!armed)
+            ACTION_EXIT -> exit()
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent): IBinder {
+        super.onBind(intent)
+        return LocalBinder()
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacks(ticker)
+        recorder.disarm()
+        lan?.stop()
+        try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        releaseWakeLock()
+        analysisExecutor.shutdown()
+        super.onDestroy()
+    }
+
+    // ---------------- 给界面用的接口 ----------------
+
+    fun addListener(l: Listener) {
+        listeners.add(l)
+        uiAttached = true
+    }
+
+    fun removeListener(l: Listener) {
+        listeners.remove(l)
+        uiAttached = listeners.isNotEmpty()
+        if (!uiAttached && !shouldKeepRunning()) stopSelf()
+    }
+
+    fun attachPreview(provider: Preview.SurfaceProvider) {
+        previewSurface = provider
+        preview?.setSurfaceProvider(provider)
+    }
+
+    fun detachPreview() {
+        previewSurface = null
+        preview?.setSurfaceProvider(null)
+    }
+
+    fun setArmed(value: Boolean) {
+        armed = value
+        settings.armed = value
+        if (value) {
+            acquireWakeLock()
+            recorder.arm()
+        } else {
+            recorder.disarm()
+            if (!settings.lanEnabled) releaseWakeLock()
+        }
+        notifyState()
+    }
+
+    /** 设置页修改后调用：应用灵敏度、屏蔽区域、局域网开关，必要时重新绑定相机 */
+    fun applySettings() {
+        analyzer.areaThreshold = MotionAnalyzer.thresholdForSensitivity(settings.sensitivity)
+        analyzer.zoneMask = settings.zoneMask
+        analyzer.mirror = settings.frontCamera
+        if (settings.lanEnabled && lan == null) {
+            lan = LanServer(this, { settings.lanKey }) {
+                "{\"armed\":$armed,\"recording\":${recorder.inEvent}}"
+            }.also {
+                try { it.start() } catch (e: Exception) { lan = null }
+            }
+            acquireWakeLock()
+        } else if (!settings.lanEnabled && lan != null) {
+            lan?.stop()
+            lan = null
+            if (!armed) releaseWakeLock()
+        }
+        if (cameraProvider != null && boundSignature != cameraSignature()) bindCamera()
+        notifyState()
+    }
+
+    fun exit() {
+        setArmed(false)
+        sendBroadcast(Intent(ACTION_EXIT).setPackage(packageName))
+        stopSelf()
+    }
+
+    private fun shouldKeepRunning() = armed || settings.scheduleEnabled || settings.lanEnabled
+
+    /** 实际使用的画质：过热时降到 480P / 15 帧 */
+    fun effectiveResolution(): Settings.Resolution =
+        if (degraded) Settings.Resolution.SD else settings.resolution
+
+    fun effectiveFps(): Int = if (degraded) minOf(settings.fps, 15) else settings.fps
+
+    private fun cameraSignature() = settings.cameraSignature + "/$degraded"
+
+    // ---------------- 相机 ----------------
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            cameraProvider = future.get()
+            bindCamera()
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun bindCamera() {
+        val provider = cameraProvider ?: return
+        // 换了录像配置要新建 Recorder，先把当前录像收尾
+        val wasArmed = armed
+        if (wasArmed) recorder.disarm()
+
+        var front = settings.frontCamera
+        if (!provider.hasCamera(selectorFor(front))) front = !front
+        val selector = selectorFor(front)
+        val cameraInfo = provider.availableCameraInfos.firstOrNull { selector.filter(listOf(it)).isNotEmpty() }
+        analyzer.mirror = front
+
+        // 预览和分析都用 4:3，屏蔽区域编辑框与分析画面一一对应
+        val ratio43 = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .build()
+        val pv = Preview.Builder().setResolutionSelector(ratio43).build()
+        previewSurface?.let { pv.setSurfaceProvider(it) }
+        val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(ratio43)
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+        analysis.setAnalyzer(analysisExecutor) { img ->
+            try {
+                lastFrameAt = SystemClock.elapsedRealtime()
+                analyzer.process(img)
+                lan?.takeIf { it.wantsFrame() }?.offer(img)
+            } finally {
+                img.close()
+            }
+        }
+        val res = effectiveResolution()
+        val fps = effectiveFps()
+        val rec = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(res.quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+            .setTargetVideoEncodingBitRate(Settings.bitRateFor(res, fps))
+            .build()
+        val captureBuilder = VideoCapture.Builder(rec)
+        cameraInfo?.let { Settings.pickFrameRange(it.supportedFrameRateRanges, fps) }
+            ?.let { captureBuilder.setTargetFrameRate(it) }
+        val capture = captureBuilder.build()
+
+        watermarkEffect?.close()
+        watermarkEffect = if (settings.watermark) Watermark.create() else null
+        fun group(withEffect: Boolean): UseCaseGroup {
+            val g = UseCaseGroup.Builder().addUseCase(pv).addUseCase(analysis).addUseCase(capture)
+            if (withEffect) watermarkEffect?.let { g.addEffect(it) }
+            return g.build()
+        }
+
+        try {
+            provider.unbindAll()
+            try {
+                provider.bindToLifecycle(this, selector, group(true))
+            } catch (e: Exception) {
+                // 个别设备不支持叠加效果，退回无水印
+                if (watermarkEffect == null) throw e
+                provider.unbindAll()
+                provider.bindToLifecycle(this, selector, group(false))
+            }
+            preview = pv
+            recorder.capture = capture
+            recorder.videoBitRate = Settings.bitRateFor(res, fps)
+            boundSignature = cameraSignature()
+            cameraError = null
+            lastFrameAt = SystemClock.elapsedRealtime()
+        } catch (e: Exception) {
+            cameraError = e.message ?: e.javaClass.simpleName
+            recorder.capture = null
+            lastFrameAt = SystemClock.elapsedRealtime()
+        }
+        if (wasArmed) recorder.arm()
+        notifyState()
+    }
+
+    private fun selectorFor(front: Boolean) =
+        if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
+    // ---------------- 每秒巡检 ----------------
+
+    private fun onAnalyzed(motion: Boolean, ratio: Float) {
+        listeners.forEach { it.onMotion(motion, ratio, analyzer.areaThreshold) }
+        if (motion && armed) recorder.onMotion()
+    }
+
+    private fun tick() {
+        checkSchedule()
+        recorder.tick()
+        // 看门狗：10 秒没有画面（相机被占用、出错）就重新绑定
+        if (cameraProvider != null && SystemClock.elapsedRealtime() - lastFrameAt > WATCHDOG_MS && !recorder.inEvent) {
+            bindCamera()
+        }
+        if (listeners.isNotEmpty()) listeners.forEach { it.onStateChanged() }
+    }
+
+    private fun checkSchedule() {
+        if (!settings.scheduleEnabled) {
+            lastSchedule = null
+            return
+        }
+        val c = Calendar.getInstance()
+        val inWindow = settings.inSchedule(c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE))
+        // 只在进入/离开时间段时切换，期间允许手动开关
+        if (lastSchedule != inWindow) {
+            lastSchedule = inWindow
+            if (armed != inWindow) setArmed(inWindow)
+        }
+    }
+
+    // ---------------- 电池与温度 ----------------
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            batteryTempC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
+            if (charging && !plugged && armed) warnUnplugged()
+            charging = plugged
+            checkThermal()
+            notifyState()
+        }
+    }
+
+    private fun warnUnplugged() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastUnpluggedWarnAt != 0L && now - lastUnpluggedWarnAt < 10 * 60_000L) return
+        lastUnpluggedWarnAt = now
+        val n = NotificationCompat.Builder(this, App.CH_WARN)
+            .setSmallIcon(R.drawable.ic_videocam)
+            .setContentTitle(getString(R.string.warn_unplugged_title))
+            .setContentText(getString(R.string.warn_unplugged_text))
+            .setAutoCancel(true)
+            .build()
+        try { NotificationManagerCompat.from(this).notify(NOTIFY_WARN, n) } catch (_: SecurityException) {}
+    }
+
+    /** 电池温度 ≥ 43℃ 或系统报告严重发热时降画质，降到 ≤ 38℃ 后恢复；有事件在录时等录完再切换 */
+    private fun checkThermal() {
+        if (!settings.thermalProtect) {
+            if (degraded) setDegraded(false)
+            return
+        }
+        val hot = batteryTempC >= HOT_C || thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+        val cool = batteryTempC <= COOL_C && thermalStatus < PowerManager.THERMAL_STATUS_MODERATE
+        if (!degraded && hot) setDegraded(true)
+        else if (degraded && cool) setDegraded(false)
+    }
+
+    private fun setDegraded(v: Boolean) {
+        if (recorder.inEvent) return
+        degraded = v
+        if (cameraProvider != null) bindCamera()
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MotionCam:monitor").apply { acquire() }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+    }
+
+    // ---------------- 通知 ----------------
+
+    private fun startInForeground() {
+        var type = 0
+        if (Build.VERSION.SDK_INT >= 30) {
+            type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        }
+        ServiceCompat.startForeground(this, NOTIFY_SERVICE, buildNotification(), type)
+    }
+
+    private fun buildNotification(): Notification {
+        val text = when {
+            cameraError != null -> getString(R.string.camera_error, cameraError)
+            recorder.inEvent -> getString(R.string.status_recording)
+            armed -> getString(R.string.status_armed)
+            settings.scheduleEnabled -> getString(R.string.status_scheduled)
+            else -> getString(R.string.status_idle)
+        } + if (degraded) " · " + getString(R.string.degraded_short) else ""
+        fun action(action: String, req: Int) = PendingIntent.getService(
+            this, req, Intent(this, MonitorService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, App.CH_SERVICE)
+            .setSmallIcon(R.drawable.ic_videocam)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(PendingIntent.getActivity(
+                this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+            ))
+            .addAction(0, getString(if (armed) R.string.disarm else R.string.arm), action(ACTION_TOGGLE, 10))
+            .addAction(0, getString(R.string.exit), action(ACTION_EXIT, 11))
+            .build()
+    }
+
+    private var lastNotificationText = ""
+
+    private fun notifyState() {
+        val n = buildNotification()
+        val key = "${n.extras.getCharSequence(Notification.EXTRA_TEXT)}/$armed"
+        if (key != lastNotificationText) {
+            lastNotificationText = key
+            try { NotificationManagerCompat.from(this).notify(NOTIFY_SERVICE, n) } catch (_: SecurityException) {}
+        }
+        listeners.forEach { it.onStateChanged() }
+    }
+
+    companion object {
+        const val ACTION_TOGGLE = "com.local.motioncam.TOGGLE"
+        const val ACTION_EXIT = "com.local.motioncam.EXIT"
+        private const val NOTIFY_SERVICE = 1
+        private const val NOTIFY_WARN = 4
+        private const val WATCHDOG_MS = 10_000L
+        private const val HOT_C = 43f
+        private const val COOL_C = 38f
+    }
+}

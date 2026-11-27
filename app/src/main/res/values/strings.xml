@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">本地监控</string>
+    <string name="clips_title">录像回放</string>
+    <string name="clips_title_fmt">录像回放 · %d 段</string>
+    <string name="arm">开始监控</string>
+    <string name="disarm">停止监控</string>
+    <string name="clips">回放</string>
+    <string name="settings">设置</string>
+    <string name="status_idle">实时预览</string>
+    <string name="status_armed">监控中</string>
+    <string name="status_recording">录像中</string>
+    <string name="motion_fmt">最大移动目标 %1$.2f%%　·　触发面积 %2$.2f%%</string>
+    <string name="storage_fmt">%1$d 段 · %2$s / %3$s · 满后覆盖最旧</string>
+    <string name="need_camera_permission">需要相机权限才能监控</string>
+    <string name="camera_error">相机启动失败：%s</string>
+    <string name="fps_fallback">该镜头不支持 %d 帧，已使用默认帧率</string>
+    <string name="empty_clips">还没有录像\n开启监控后，检测到移动会自动录制</string>
+
+    <string name="multi_select">多选</string>
+    <string name="select_all">全选</string>
+    <string name="delete">删除</string>
+    <string name="selected_fmt">已选 %d 项</string>
+    <string name="delete_confirm_fmt">删除选中的 %1$d 段录像（%2$s）？删除后无法恢复。</string>
+    <string name="deleted_fmt">已删除 %d 段</string>
+    <string name="play_error">无法播放该片段</string>
+
+    <string name="section_quality">录像画质</string>
+    <string name="section_storage">存储与循环覆盖</string>
+    <string name="section_motion">移动检测</string>
+    <string name="resolution">分辨率</string>
+    <string name="frame_rate">帧率</string>
+    <string name="fps_fmt">%d 帧</string>
+    <string name="estimate_fmt">1 小时约 %s</string>
+    <string name="estimate_detail_fmt">码率约 %1$.1f Mbps（含音频）· 按实际画面复杂度会有浮动\n每天连续录 24 小时约 %2$s</string>
+    <string name="unsupported_suffix">（不支持）</string>
+    <string name="storage_limit">存储上限</string>
+    <string name="custom">自定义</string>
+    <string name="custom_fmt">自定义 %s</string>
+    <string name="custom_limit_title">自定义存储上限</string>
+    <string name="custom_limit_hint">单位 GB，最小 0.25</string>
+    <string name="custom_limit_invalid">请输入有效的数字</string>
+    <string name="storage_info_fmt">上限 %1$s，按当前画质约可连续存 %2$s\n已用 %3$s · 手机剩余 %4$s</string>
+    <string name="storage_warn_fmt">\n注意：上限超过手机剩余空间，实际会在剩余空间不足时提前覆盖</string>
+    <string name="hours_fmt">%.1f 小时</string>
+    <string name="sensitivity_fmt">灵敏度 %d</string>
+    <string name="sensitivity_hint">按单个移动物体的大小判断，光线明暗变化（开关灯、阴影、光斑）会被忽略。
+灵敏度越高，越小的物体也能触发：100 约为画面的 0.02%，1 约为 1%。</string>
+    <string name="ok">确定</string>
+    <string name="cancel">取消</string>
+    <!-- 服务与通知 -->
+    <string name="channel_service">监控服务</string>
+    <string name="channel_alert">移动提醒</string>
+    <string name="channel_warn">运行提醒</string>
+    <string name="status_scheduled">定时待命</string>
+    <string name="degraded_short">过热降画质</string>
+    <string name="exit">退出</string>
+    <string name="alert_title">检测到移动</string>
+    <string name="alert_text_fmt">%s 检测到移动，正在录像</string>
+    <string name="recover_title">监控已中断</string>
+    <string name="recover_text">点击恢复监控</string>
+    <string name="warn_unplugged_title">手机未在充电</string>
+    <string name="warn_unplugged_text">长时间监控耗电较快，建议接上充电器</string>
+    <string name="warn_unplugged_short">未在充电，长时间监控建议接上充电器</string>
+    <string name="warn_degraded_fmt">手机温度偏高（电池 %.1f℃），已临时降到 480P / 15 帧，降温后自动恢复</string>
+    <string name="pre_roll_short_fmt">预录 %d 秒</string>
+
+    <!-- 主界面 -->
+    <string name="switch_camera">切换</string>
+    <string name="zones">区域</string>
+    <string name="black_screen">黑屏</string>
+    <string name="zone_hint">点按或拖动，标红的区域不检测移动</string>
+    <string name="zone_clear">清空</string>
+    <string name="done">完成</string>
+    <string name="black_hint">监控继续运行 · 双击退出黑屏</string>
+
+    <!-- 应用锁 -->
+    <string name="lock_title">输入 PIN 解锁</string>
+    <string name="unlock">解锁</string>
+    <string name="pin_wrong">PIN 不正确</string>
+
+    <!-- 回放 -->
+    <string name="clips_summary_fmt">共 %1$d 段 · %2$s · 锁定 %3$d 段 · 长按进入多选</string>
+    <string name="day_chip_fmt">%1$s（%2$d）</string>
+    <string name="lock">锁定</string>
+    <string name="export">导出到相册</string>
+    <string name="locked_fmt">已锁定 %d 段，循环覆盖时不会删除</string>
+    <string name="unlocked_fmt">已解锁 %d 段</string>
+    <string name="delete_locked_warn_fmt">\n其中 %d 段已锁定。</string>
+    <string name="exporting_fmt">正在导出 %d 段…</string>
+    <string name="exported_fmt">已导出 %d 段到相册「Movies/本地监控」</string>
+    <string name="export_failed">导出失败</string>
+    <string name="no_prev_clip">已经是第一段</string>
+    <string name="no_next_clip">已经是最后一段</string>
+    <string name="player_sub_fmt">当天第 %1$d / %2$d 段 · %3$s</string>
+    <string name="lock_on">已锁定，循环覆盖时不会删除</string>
+    <string name="lock_off">已解锁</string>
+
+    <!-- 设置 -->
+    <string name="off">关闭</string>
+    <string name="seconds_fmt">%d 秒</string>
+    <string name="section_record">录像</string>
+    <string name="pre_roll">预录（保存移动发生前的画面）</string>
+    <string name="pre_roll_hint">开启后布防期间会一直在后台缓存录像，耗电和存储写入会增加</string>
+    <string name="watermark">画面叠加时间水印</string>
+    <string name="watermark_hint">录像左上角显示录制时间，不影响预览</string>
+    <string name="section_alert">本地提醒</string>
+    <string name="alert_notify">通知栏提醒</string>
+    <string name="alert_vibrate">振动</string>
+    <string name="alert_sound">提示音</string>
+    <string name="alert_hint">检测到移动时提醒，30 秒内不重复</string>
+    <string name="section_schedule">定时布防</string>
+    <string name="schedule_enable">按时间段自动开始/停止监控</string>
+    <string name="schedule_start_fmt">开始 %s</string>
+    <string name="schedule_end_fmt">结束 %s</string>
+    <string name="schedule_hint">每天在该时间段内自动监控，期间仍可手动开关</string>
+    <string name="schedule_hint_overnight">开始晚于结束：跨夜监控到次日结束时间</string>
+    <string name="section_run">长时间运行</string>
+    <string name="thermal">过热自动降画质</string>
+    <string name="thermal_hint">电池温度达到 43℃ 时降到 480P / 15 帧，降到 38℃ 以下恢复</string>
+    <string name="auto_recover">崩溃后自动恢复监控</string>
+    <string name="boot_start">开机自动恢复监控</string>
+    <string name="boot_hint">需要授予「显示在其他应用上层」权限，否则开机后会弹通知，点一下恢复。\n华为手机还需在「设置 → 应用和服务 → 应用启动管理」中把本应用改为手动管理，并打开自启动和后台活动</string>
+    <string name="grant_overlay">授予「显示在其他应用上层」权限</string>
+    <string name="overlay_granted">已授予「显示在其他应用上层」权限</string>
+    <string name="ignore_battery_opt">允许后台运行（忽略电池优化）</string>
+    <string name="battery_opt_ignored">已允许后台运行</string>
+    <string name="section_lan">局域网查看</string>
+    <string name="lan_enable">开启局域网查看</string>
+    <string name="lan_hint">同一 Wi-Fi 下的电脑或手机用浏览器访问下面的地址，可看实时画面和回放。只接受局域网内的访问，需要输入访问码</string>
+    <string name="lan_info_fmt">地址：%1$s\n访问码：%2$s</string>
+    <string name="lan_no_wifi">未连接 Wi-Fi，连上后显示访问地址</string>
+    <string name="lan_new_key">重新生成访问码</string>
+    <string name="lan_key_changed">访问码已更新，已登录的浏览器需要重新输入</string>
+    <string name="section_lock">应用锁</string>
+    <string name="pin_enable">打开 App 时需要输入 PIN</string>
+    <string name="pin_hint">离开 App 超过 1 分钟后再回来需要重新输入。忘记 PIN 只能清除应用数据</string>
+    <string name="pin_change">修改 PIN</string>
+    <string name="pin_new">新 PIN（4～8 位数字）</string>
+    <string name="pin_repeat">再输入一次</string>
+    <string name="pin_set_title">设置 PIN</string>
+    <string name="pin_invalid">PIN 需为 4～8 位数字且两次一致</string>
+    <string name="pin_saved">PIN 已设置</string>
+</resources>

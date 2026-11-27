@@ -1,0 +1,361 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        app:navigationIcon="@drawable/ic_back"
+        app:title="@string/settings" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <!-- 录像画质 -->
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_quality" />
+
+                    <TextView
+                        style="@style/SettingsLabel"
+                        android:text="@string/resolution" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/resolutionGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:selectionRequired="true"
+                        app:singleSelection="true" />
+
+                    <TextView
+                        style="@style/SettingsLabel"
+                        android:text="@string/frame_rate" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/fpsGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:selectionRequired="true"
+                        app:singleSelection="true" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:background="@drawable/bg_estimate"
+                        android:orientation="vertical"
+                        android:padding="14dp">
+
+                        <TextView
+                            android:id="@+id/estimateText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:textColor="@color/brand"
+                            android:textSize="22sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/estimateDetail"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 存储 -->
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_storage" />
+
+                    <TextView
+                        style="@style/SettingsLabel"
+                        android:text="@string/storage_limit" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/limitGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:singleSelection="true" />
+
+                    <TextView
+                        android:id="@+id/storageInfo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:lineSpacingExtra="4dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 移动检测 -->
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_motion" />
+
+                    <TextView
+                        android:id="@+id/sensitivityLabel"
+                        style="@style/SettingsLabel" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sensitivitySlider"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:stepSize="1"
+                        android:valueFrom="1"
+                        android:valueTo="100" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sensitivity_hint"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_record" />
+
+                    <TextView
+                        style="@style/SettingsLabel"
+                        android:text="@string/pre_roll" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/preRollGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:selectionRequired="true"
+                        app:singleSelection="true" />
+
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/pre_roll_hint" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/watermarkSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/watermark" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/watermark_hint" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_alert" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/notifySwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/alert_notify" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/vibrateSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/alert_vibrate" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/soundSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/alert_sound" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/alert_hint" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_schedule" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/scheduleSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/schedule_enable" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/scheduleStartButton"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/scheduleEndButton"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/scheduleHint"
+                        style="@style/SettingsHint" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_run" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/thermalSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/thermal" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/thermal_hint" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/recoverSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/auto_recover" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/bootSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/boot_start" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/boot_hint" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/overlayButton"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/grant_overlay" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/batteryButton"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/ignore_battery_opt" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_lan" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/lanSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/lan_enable" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/lan_hint" />
+
+                    <TextView
+                        android:id="@+id/lanInfo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:lineSpacingExtra="4dp"
+                        android:textColor="@color/brand"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/lanKeyButton"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/lan_new_key" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_lock" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/pinSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/pin_enable" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/pin_hint" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/pinChangeButton"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/pin_change" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

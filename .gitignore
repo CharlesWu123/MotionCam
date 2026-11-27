@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# 本机 SDK 路径，不提交
+local.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 签名文件
+*.jks
+*.keystore
+
+# 系统
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
