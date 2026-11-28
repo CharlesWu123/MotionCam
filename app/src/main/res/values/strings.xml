@@ -154,4 +154,26 @@
     <string name="pin_set_title">设置 PIN</string>
     <string name="pin_invalid">PIN 需为 4～8 位数字且两次一致</string>
     <string name="pin_saved">PIN 已设置</string>
+
+    <!-- 本地识别人和宠物 -->
+    <string name="smart_filter">只识别人和宠物</string>
+    <string name="smart_filter_hint">画面里有移动后，再用本地模型确认其中有没有人或宠物。模型（EfficientDet-Lite0，约 4.4 MB）随 APK 打包，识别全部在手机本地完成，不联网、不上传画面</string>
+    <string name="detect_threshold">识别严格程度</string>
+    <string name="detect_loose">宽松</string>
+    <string name="detect_normal">标准</string>
+    <string name="detect_strict">严格</string>
+    <string name="detect_hit_fmt">识别到%1$s %2$d%%</string>
+    <string name="detect_none">没识别到人和宠物</string>
+    <string name="detect_idle">识别待命</string>
+    <string name="label_person">人</string>
+    <string name="label_cat">猫</string>
+    <string name="label_dog">狗</string>
+
+    <!-- 关于 -->
+    <string name="section_about">关于</string>
+    <string name="about_version_fmt">版本 %1$s（%2$d）</string>
+    <string name="about_build_fmt">构建时间 %s</string>
+    <string name="about_model">识别模型 EfficientDet-Lite0，只在本地运行</string>
+    <string name="about_github">在 GitHub 查看项目</string>
+    <string name="about_copied">版本信息已复制</string>
 </resources>

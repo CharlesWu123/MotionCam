@@ -7,6 +7,22 @@ import org.junit.Test
 
 class HelpersTest {
 
+    @Test fun letterboxKeepsAspectAndCenters() {
+        // 横图 4:3 → 宽 320、高 240，上下各留 40 像素灰边
+        val landscape = Letterbox.fit(640, 480, 320)
+        assertEquals(320, landscape.width)
+        assertEquals(240, landscape.height)
+        assertEquals(0, landscape.left)
+        assertEquals(40, landscape.top)
+
+        // 竖图 3:4 → 宽 240、高 320，左右各留 40 像素灰边
+        val portrait = Letterbox.fit(480, 640, 320)
+        assertEquals(240, portrait.width)
+        assertEquals(320, portrait.height)
+        assertEquals(40, portrait.left)
+        assertEquals(0, portrait.top)
+    }
+
     @Test fun keepWholeSegmentWhenNoEnd() {
         // 停止监控时 endAt 曾为 0，旧算法 (Long.MAX_VALUE - from) * 1000 溢出成负数，合成出空白录像
         assertEquals(Long.MAX_VALUE, EventRecorder.keepUs(0L, 0L, 1_000L))

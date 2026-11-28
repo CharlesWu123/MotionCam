@@ -20,6 +20,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -75,6 +76,16 @@ class MonitorService : LifecycleService() {
     private var lastSchedule: Boolean? = null
     private var uiAttached = false
     private var lastUnpluggedWarnAt = 0L
+
+    /** 本地识别（人/猫/狗） */
+    private var detector: ObjectDetector? = null
+    private var detectorFailed = false
+    @Volatile private var lastDetectAt = 0L
+    private var lastHitLogAt = 0L
+    /** 最近一次识别结果，显示在主界面，方便确认识别有没有在工作 */
+    @Volatile
+    var detectionText: String? = null
+        private set
     /** 本次运行中水印叠加导致录像异常，已自动关闭（重启 App 后会再试） */
     var watermarkBroken = false
         private set
@@ -144,6 +155,7 @@ class MonitorService : LifecycleService() {
             }
         })
         recorder.sceneLuma = { analyzer.meanLuma }
+        analyzer.onMotionFrame = { image -> detectOnFrame(image) }
         startInForeground()
         ClipStore.clearCache(this)
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -156,11 +168,12 @@ class MonitorService : LifecycleService() {
         applySettings()
         startCamera()
         // 恢复上次的监控状态（崩溃恢复、开机自启）
+        val version = "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）"
         if (settings.armed) {
-            RunLog.add(this, RunLog.Kind.RECOVER, "监控服务重新启动，恢复上次的监控状态")
+            RunLog.add(this, RunLog.Kind.RECOVER, "监控服务重新启动 v$version，恢复上次的监控状态")
             setArmed(true)
         } else {
-            RunLog.add(this, RunLog.Kind.START, "监控服务启动")
+            RunLog.add(this, RunLog.Kind.START, "监控服务启动 v$version")
         }
         main.post(ticker)
     }
@@ -182,6 +195,8 @@ class MonitorService : LifecycleService() {
     override fun onDestroy() {
         main.removeCallbacks(ticker)
         recorder.disarm()
+        detector?.close()
+        detector = null
         lan?.stop()
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         releaseWakeLock()
@@ -366,12 +381,73 @@ class MonitorService : LifecycleService() {
 
     private fun onAnalyzed(motion: Boolean, ratio: Float) {
         listeners.forEach { it.onMotion(motion, ratio, analyzer.areaThreshold) }
-        if (motion && armed) {
+        // 开了"只识别人和宠物"时，由识别结果决定是否录像；模型没加载成功则退回纯移动检测，避免漏录
+        if (motion && armed && !smartFilterActive()) {
             recorder.onMotion()
             analyzer.lastBox?.let { recorder.onMotionBox(it, analyzer.frameRotation, analyzer.frameAspect) }
         }
         // 事件录像中提高检测频率，结束判断和尾部裁剪更准
         analyzer.fastMode = recorder.inEvent
+    }
+
+    // ---------------- 本地识别人和宠物 ----------------
+
+    /** 设置里开了"只识别人和宠物"，并且模型能用 */
+    private fun smartFilterActive() = settings.smartFilter && !detectorFailed
+
+    /** 分析线程：移动成立后按间隔跑一次识别，识别到人和宠物才触发录像 */
+    private fun detectOnFrame(image: ImageProxy) {
+        if (!smartFilterActive() || !armed) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDetectAt < DETECT_INTERVAL_MS) return
+        lastDetectAt = now
+        val d = ensureDetector() ?: return
+        val hits = try {
+            d.detect(image, settings.detectThreshold / 100f)
+        } catch (e: Exception) {
+            RunLog.add(this, RunLog.Kind.AI, "识别出错：${e.javaClass.simpleName} ${e.message}")
+            return
+        }
+        val best = hits.firstOrNull()
+        detectionText = if (best == null) getString(R.string.detect_none)
+        else getString(R.string.detect_hit_fmt, labelName(best.label), (best.score * 100).toInt())
+        main.post {
+            if (best != null && armed) {
+                recorder.onMotion()
+                analyzer.lastBox?.let { recorder.onMotionBox(it, analyzer.frameRotation, analyzer.frameAspect) }
+                if (SystemClock.elapsedRealtime() - lastHitLogAt > HIT_LOG_MS) {
+                    lastHitLogAt = SystemClock.elapsedRealtime()
+                    RunLog.add(this, RunLog.Kind.AI, detectionText ?: "")
+                }
+            }
+        }
+    }
+
+    /** 首次识别时才加载模型（约 100 ms），加载失败后不再重试，记录一次原因 */
+    private fun ensureDetector(): ObjectDetector? {
+        detector?.let { return it }
+        if (detectorFailed) return null
+        synchronized(this) {
+            detector?.let { return it }
+            if (detectorFailed) return null
+            return try {
+                ObjectDetector.open(this).also {
+                    detector = it
+                    RunLog.add(this, RunLog.Kind.AI, "识别模型已加载：${it.info}")
+                }
+            } catch (e: Exception) {
+                detectorFailed = true
+                RunLog.add(this, RunLog.Kind.AI, "识别模型加载失败，改为纯移动检测：${e.message}")
+                null
+            }
+        }
+    }
+
+    private fun labelName(label: String) = when (label) {
+        "person" -> getString(R.string.label_person)
+        "cat" -> getString(R.string.label_cat)
+        "dog" -> getString(R.string.label_dog)
+        else -> label
     }
 
     private fun tick() {
@@ -550,6 +626,10 @@ class MonitorService : LifecycleService() {
         private const val NOTIFY_WARN = 4
         private const val NOTIFY_BATTERY = 5
         private const val WATCHDOG_MS = 10_000L
+        /** 识别间隔：移动期间最多每 400 ms 识别一次，控制耗电 */
+        private const val DETECT_INTERVAL_MS = 400L
+        /** 识别结果的日志间隔 */
+        private const val HIT_LOG_MS = 5_000L
         private const val HOT_C = 43f
         private const val COOL_C = 38f
         private const val LOW_PCT = 15

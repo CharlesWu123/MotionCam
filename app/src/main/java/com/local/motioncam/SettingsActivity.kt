@@ -61,6 +61,7 @@ class SettingsActivity : AppCompatActivity() {
         buildQualityChips()
         buildLimitChips()
         setupSensitivity()
+        setupSmartFilter()
         refreshEstimate()
         loadCameraCapabilities()
         setupRecording()
@@ -69,6 +70,7 @@ class SettingsActivity : AppCompatActivity() {
         setupRunning()
         setupLan()
         setupLock()
+        setupAbout()
     }
 
     override fun onResume() {
@@ -219,6 +221,57 @@ class SettingsActivity : AppCompatActivity() {
             isChecked = value
             setOnCheckedChangeListener { _, v -> onChange(v) }
         }
+
+    // ---------------- 识别人和宠物 ----------------
+
+    private fun setupSmartFilter() {
+        val group = findViewById<ChipGroup>(R.id.detectThresholdGroup)
+        fun buildChips() {
+            group.removeAllViews()
+            val names = listOf(R.string.detect_loose, R.string.detect_normal, R.string.detect_strict)
+            Settings.DETECT_OPTIONS.forEachIndexed { i, percent ->
+                group.addView(choiceChip(getString(names[i]), checked = percent == settings.detectThreshold) {
+                    settings.detectThreshold = percent
+                })
+            }
+            // 关掉识别时，严格程度不可选
+            group.isEnabled = settings.smartFilter
+            group.alpha = if (settings.smartFilter) 1f else 0.45f
+        }
+        switch(R.id.smartFilterSwitch, settings.smartFilter) {
+            settings.smartFilter = it
+            buildChips()
+        }
+        buildChips()
+    }
+
+    // ---------------- 关于 ----------------
+
+    private fun setupAbout() {
+        val pkg = packageManager.getPackageInfo(packageName, 0)
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) pkg.longVersionCode else pkg.versionCode.toLong()
+        val version = getString(R.string.about_version_fmt, pkg.versionName, code)
+        val text = findViewById<TextView>(R.id.versionText)
+        text.text = listOf(
+            version,
+            getString(R.string.about_build_fmt, BuildConfig.BUILD_TIME),
+            getString(R.string.about_model),
+        ).joinToString("\n")
+        // 点一下复制版本号，反馈问题时方便说明
+        text.setOnClickListener {
+            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("version", version))
+            Toast.makeText(this, R.string.about_copied, Toast.LENGTH_SHORT).show()
+        }
+        findViewById<MaterialButton>(R.id.githubButton).setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/CharlesWu123/MotionCam")))
+            } catch (_: Exception) {
+                Toast.makeText(this, R.string.about_github, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     // ---------------- 录像 ----------------
 

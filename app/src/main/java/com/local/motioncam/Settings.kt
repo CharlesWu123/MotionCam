@@ -112,6 +112,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("low_battery", true)
         set(v) = prefs.edit().putBoolean("low_battery", v).apply()
 
+    /** 只识别人和宠物：移动成立后再用本地模型确认画面里有人/猫/狗才录像 */
+    var smartFilter: Boolean
+        get() = prefs.getBoolean("smart_filter", false)
+        set(v) = prefs.edit().putBoolean("smart_filter", v).apply()
+
+    /** 识别置信度阈值（百分数），低于该值不算识别到 */
+    var detectThreshold: Int
+        get() = prefs.getInt("detect_threshold", 50)
+        set(v) = prefs.edit().putInt("detect_threshold", v.coerceIn(20, 90)).apply()
+
     /** 屏蔽区域：ZONE_COLS x ZONE_ROWS 个字符，'1' 为不检测（竖屏画面坐标） */
     var zoneMask: String
         get() = prefs.getString("zone_mask", null)?.takeIf { it.length == ZONE_COLS * ZONE_ROWS }
@@ -154,6 +164,8 @@ class Settings(context: Context) {
         const val AUDIO_BIT_RATE = 128_000
 
         val FPS_OPTIONS = listOf(10, 15, 24, 30, 60)
+        /** 识别严格程度：置信度阈值（百分数） */
+        val DETECT_OPTIONS = listOf(30, 50, 70)
         val LIMIT_OPTIONS_GB = listOf(1, 2, 5, 10, 20, 50, 100)
         val PRE_ROLL_OPTIONS = listOf(0, 2, 3, 5)
         const val ZONE_COLS = 12

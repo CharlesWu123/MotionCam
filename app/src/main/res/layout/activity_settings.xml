@@ -137,6 +137,25 @@
                         android:text="@string/sensitivity_hint"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/smartFilterSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/smart_filter" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/smart_filter_hint" />
+
+                    <TextView
+                        style="@style/SettingsLabel"
+                        android:text="@string/detect_threshold" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/detectThresholdGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:selectionRequired="true"
+                        app:singleSelection="true" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -369,6 +388,35 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:text="@string/pin_change" />
+
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- 关于 -->
+            <com.google.android.material.card.MaterialCardView style="@style/SettingsCard">
+
+                <LinearLayout style="@style/SettingsCardBody">
+
+                    <TextView
+                        style="@style/SettingsTitle"
+                        android:text="@string/section_about" />
+
+                    <TextView
+                        android:id="@+id/versionText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:lineSpacingExtra="4dp"
+                        android:textColor="@color/text_secondary"
+                        android:textIsSelectable="true"
+                        android:textSize="13sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/githubButton"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/about_github" />
 
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

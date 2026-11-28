@@ -14,7 +14,7 @@ object RunLog {
 
     enum class Kind(val label: String) {
         START("启动"), ARM("布防"), DISARM("撤防"), CRASH("崩溃"), RECOVER("恢复"),
-        CAMERA("相机"), RECORD("录像"), THERMAL("温度"), BATTERY("电量"), OVERWRITE("覆盖"),
+        CAMERA("相机"), RECORD("录像"), AI("识别"), THERMAL("温度"), BATTERY("电量"), OVERWRITE("覆盖"),
     }
 
     class Entry(val time: Long, val kind: String, val text: String)
@@ -26,8 +26,11 @@ object RunLog {
 
     /** 任意线程可调用；崩溃处理里也会调用，所以内部吞掉所有异常 */
     fun add(context: Context, kind: Kind, text: String) {
+        val flat = text.replace('\n', ' ').replace('\t', ' ')
+        // 同时输出到 logcat，接上电脑用 adb logcat -s MotionCam 就能看到，方便排查
+        try { android.util.Log.i("MotionCam", "[${kind.label}] $flat") } catch (_: Throwable) {}
         try {
-            val line = "${System.currentTimeMillis()}\t${kind.label}\t${text.replace('\n', ' ').replace('\t', ' ')}\n"
+            val line = "${System.currentTimeMillis()}\t${kind.label}\t$flat\n"
             synchronized(lock) {
                 val f = file(context)
                 f.appendText(line)

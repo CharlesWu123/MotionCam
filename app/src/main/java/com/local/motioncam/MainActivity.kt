@@ -188,8 +188,14 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
         armButton.setIconResource(if (s.armed) R.drawable.ic_stop else R.drawable.ic_play)
         armButton.backgroundTintList = ContextCompat.getColorStateList(this, if (s.armed) R.color.rec_red else R.color.brand)
         armLabel.setText(if (s.armed) R.string.disarm else R.string.arm)
-        configText.text = "${s.effectiveResolution().label} · ${getString(R.string.fps_fmt, s.effectiveFps())}" +
-            if (settings.preRollSec > 0) " · " + getString(R.string.pre_roll_short_fmt, settings.preRollSec) else ""
+        // 注意用列表拼接：直接写 a + if (x) b else "" + if (y) c else "" 时，后一个 if 会被并进前一个的 else
+        val config = mutableListOf(
+            s.effectiveResolution().label,
+            getString(R.string.fps_fmt, s.effectiveFps()),
+        )
+        if (settings.preRollSec > 0) config.add(getString(R.string.pre_roll_short_fmt, settings.preRollSec))
+        if (settings.smartFilter) config.add(s.detectionText ?: getString(R.string.detect_idle))
+        configText.text = config.joinToString(" · ")
 
         val clips = ClipStore.list(this)
         storageText.text = getString(

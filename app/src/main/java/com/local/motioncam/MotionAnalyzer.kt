@@ -54,6 +54,9 @@ class MotionAnalyzer(
     var meanLuma: Float = 0f
         private set
 
+    /** 判定为移动时的回调（分析线程调用，帧仍然有效，可以继续用这一帧做目标识别） */
+    var onMotionFrame: ((ImageProxy) -> Unit)? = null
+
     /**
      * 最近一次移动目标的外接框，分析图像（传感器方向、未旋转）坐标 0~1：left, top, right, bottom；
      * 没有移动时为 null。换算到录像画面用 [BoxMapper]。
@@ -145,6 +148,8 @@ class MotionAnalyzer(
             blobBox[0].toFloat() / GRID_W, blobBox[1].toFloat() / GRID_H,
             (blobBox[2] + 1).toFloat() / GRID_W, (blobBox[3] + 1).toFloat() / GRID_H
         ) else null
+        // 需要做目标识别时直接用这一帧，避免再复制一份画面
+        if (motion) onMotionFrame?.invoke(image)
         listener(motion, ratio)
     }
 
