@@ -49,8 +49,15 @@ class PlayerActivity : AppCompatActivity() {
                 seekBar.progress = video.currentPosition
                 posText.text = fmt(video.currentPosition)
             }
-            if (player != null) showBoxAt(video.currentPosition.toLong())
             handler.postDelayed(this, 200)
+        }
+    }
+
+    /** 运动框每 33 ms 刷新一次（跟着视频帧走），比进度条刷新频繁得多，框才不会一跳一跳 */
+    private val boxTick = object : Runnable {
+        override fun run() {
+            if (player != null) boxView.show(boxAt(video.currentPosition.toLong()))
+            handler.postDelayed(this, BOX_INTERVAL_MS)
         }
     }
 
@@ -131,6 +138,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         open(index)
         handler.post(progress)
+        handler.post(boxTick)
     }
 
     override fun onPause() {
@@ -189,10 +197,30 @@ class PlayerActivity : AppCompatActivity() {
         }.sortedBy { it.first }
     }
 
-    /** 显示离当前播放位置最近（±MARK_WINDOW_MS 内）的运动框 */
-    private fun showBoxAt(posMs: Long) {
-        val best = marks.minByOrNull { kotlin.math.abs(it.first - posMs) }
-        boxView.show(best?.takeIf { kotlin.math.abs(it.first - posMs) <= MARK_WINDOW_MS }?.second)
+    /**
+     * 当前播放位置对应的运动框。相邻两条记录之间做线性插值，框是连续移动的；
+     * 记录只在有移动时存在，超出范围就隐藏。
+     */
+    private fun boxAt(posMs: Long): FloatArray? {
+        val list = marks
+        if (list.isEmpty()) return null
+        if (posMs < list.first().first - BOX_LEAD_MS) return null
+        if (posMs > list.last().first + BOX_TAIL_MS) return null
+        if (posMs <= list.first().first) return list.first().second
+        if (posMs >= list.last().first) return list.last().second
+
+        var lo = 0
+        var hi = list.size - 1
+        while (hi - lo > 1) {
+            val mid = (lo + hi) / 2
+            if (list[mid].first <= posMs) lo = mid else hi = mid
+        }
+        val (t0, b0) = list[lo]
+        val (t1, b1) = list[hi]
+        val span = (t1 - t0).toFloat()
+        if (span <= 0f) return b1
+        val k = ((posMs - t0) / span).coerceIn(0f, 1f)
+        return FloatArray(4) { b0[it] + (b1[it] - b0[it]) * k }
     }
 
     private fun play() {
@@ -305,6 +333,10 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST = "playlist"
         const val EXTRA_INDEX = "index"
         private val SPEEDS = floatArrayOf(0.5f, 1f, 2f, 4f, 8f)
-        private const val MARK_WINDOW_MS = 500L
+        /** 运动框刷新间隔，约 30 帧/秒 */
+        private const val BOX_INTERVAL_MS = 33L
+        /** 第一条记录之前、最后一条记录之后仍然显示框的宽限时间 */
+        private const val BOX_LEAD_MS = 150L
+        private const val BOX_TAIL_MS = 300L
     }
 }

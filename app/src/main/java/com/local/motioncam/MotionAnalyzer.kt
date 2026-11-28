@@ -148,9 +148,9 @@ class MotionAnalyzer(
             blobBox[0].toFloat() / GRID_W, blobBox[1].toFloat() / GRID_H,
             (blobBox[2] + 1).toFloat() / GRID_W, (blobBox[3] + 1).toFloat() / GRID_H
         ) else null
-        // 需要做目标识别时直接用这一帧，避免再复制一份画面
-        if (motion) onMotionFrame?.invoke(image)
+        // 先按当前帧记录触发和运动框（时间戳取自这一帧），再交给识别，避免识别耗时把框的时间往后推
         listener(motion, ratio)
+        if (motion) onMotionFrame?.invoke(image)
     }
 
     /** 把竖屏坐标下的屏蔽网格换算到分析图像（传感器方向）的格子上 */

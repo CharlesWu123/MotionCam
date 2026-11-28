@@ -58,6 +58,11 @@ class EventRecorder(
         /** 最近一次录像时长有增长的时刻，用来发现"在录但没有画面写入" */
         var lastProgressAt = startedAt
         var recordedNs = 0L
+        /**
+         * 从调用 start() 到真正写入第一帧的延迟（毫秒）。运动框按墙钟记录，
+         * 换算到录像时间轴时必须减掉，否则整段框都会比画面偏晚。
+         */
+        var startLatencyMs = -1L
         /** 事件期间检测画面的最高平均亮度，用来判断录像是否异常全黑 */
         var sceneLuma = 0f
     }
@@ -72,6 +77,9 @@ class EventRecorder(
     private val worker = Executors.newSingleThreadExecutor()
     private var current: Segment? = null
     private var previousFile: File? = null
+    /** 预录段（上一段）里记录的运动框，拼接进片段开头时要用 */
+    private var previousMarks: List<ClipMeta.Mark> = emptyList()
+    private var previousLatencyMs = 0L
     private var lastMotionAt = 0L
     private var active = false
     /** 正在等待上一段 Finalize 完成后自动开启的新段类型（避免 CameraX Recorder 报"已有录制未结束"） */
@@ -106,10 +114,9 @@ class EventRecorder(
         }
     }
 
-    /** 记录当前事件段的运动框（分析图像坐标），最多每 MARK_INTERVAL_MS 记一次 */
+    /** 记录当前段的运动框（分析图像坐标），最多每 MARK_INTERVAL_MS 记一次；预录段也记，拼接后整段都有框 */
     fun onMotionBox(box: FloatArray, rotation: Int, aspect: Float) {
         val c = current ?: return
-        if (!c.isEvent) return
         val t = SystemClock.elapsedRealtime() - c.startedAt
         val last = c.marks.lastOrNull()
         if (last != null && t - last.t < MARK_INTERVAL_MS) return
@@ -166,6 +173,7 @@ class EventRecorder(
         }
         previousFile?.delete()
         previousFile = null
+        previousMarks = emptyList()
     }
 
     /** 先停止旧段，等 CameraX 回调 Finalize 释放 Recorder 后再开新段 */
@@ -177,6 +185,7 @@ class EventRecorder(
     private fun takePrevious(): File? {
         val p = previousFile
         previousFile = null
+        previousMarks = emptyList()
         return if (preRollMs > 0) p else p?.let { it.delete(); null }
     }
 
@@ -196,6 +205,12 @@ class EventRecorder(
             when (e) {
                 is VideoRecordEvent.Status -> {
                     val ns = e.recordingStats.recordedDurationNanos
+                    if (seg.startLatencyMs < 0L) {
+                        // 第一次拿到录制时长：墙钟过了 E，文件里只有 D，差值就是启动延迟
+                        val recordedMs = ns / 1_000_000
+                        seg.startLatencyMs =
+                            (SystemClock.elapsedRealtime() - seg.startedAt - recordedMs).coerceIn(0L, MAX_START_LATENCY_MS)
+                    }
                     if (ns > seg.recordedNs) {
                         seg.recordedNs = ns
                         seg.lastProgressAt = SystemClock.elapsedRealtime()
@@ -237,12 +252,17 @@ class EventRecorder(
         if (!ok) {
             seg.file.delete()
             seg.previous?.delete()
+            previousMarks = emptyList()
         } else if (!seg.isEvent) {
             if (active && preRollMs > 0) {
                 previousFile?.delete()
                 previousFile = seg.file
+                // 预录段自己的运动框和启动延迟，拼接进片段开头时按它的时间轴换算
+                previousMarks = seg.marks.toList()
+                previousLatencyMs = if (seg.startLatencyMs > 0) seg.startLatencyMs else 0L
             } else {
                 seg.file.delete()
+                previousMarks = emptyList()
             }
         } else {
             val pre = preRollMs
@@ -282,6 +302,8 @@ class EventRecorder(
         val parts = ArrayList<ClipMerger.Part>()
         var wallStart = seg.wallStart
         val prev = seg.previous
+        /** 预录段被用到的起点（预录段自身的时间轴，毫秒），没用到时为 -1 */
+        var prevFromMs = -1L
         // 事件开始时本段已录的时长不足预录时长，就从上一段末尾补
         if (pre > 0 && seg.motionOffsetMs < pre && prev != null) {
             val need = pre - seg.motionOffsetMs
@@ -290,6 +312,7 @@ class EventRecorder(
                 val from = maxOf(0L, prevDurMs - need)
                 parts.add(ClipMerger.Part(prev, from * 1000))
                 wallStart -= (prevDurMs - from)
+                prevFromMs = from
             }
         }
         val fromInSeg = if (pre > 0) maxOf(0L, seg.motionOffsetMs - pre) else seg.motionOffsetMs
@@ -314,11 +337,18 @@ class EventRecorder(
             // 事件段在输出文件里的位置：合并时以实际对齐到的关键帧为准；直接改名或合并失败时就是原文件
             val segPart = parts.last()
             val shift = if (ok && !noTrim) (segPart.outStartUs - segPart.srcStartUs) / 1000 else 0L
+            // 再减掉录像启动延迟：运动框按墙钟记录，画面从第一帧才真正开始
+            val latency = if (seg.startLatencyMs > 0) seg.startLatencyMs else 0L
             val duration = ClipMeta.durationMs(result)
-            val marks = seg.marks.mapNotNull { m ->
-                val t = m.t + shift
+            // 预录段（拼在片段开头）的框：换算成"片段内时间"= 预录段文件时间 - 被用到的起点
+            val preMarks = if (prevFromMs >= 0) previousMarks.mapNotNull { m ->
+                val t = m.t - previousLatencyMs - prevFromMs
+                if (t < 0) null else ClipMeta.Mark(t, m.box)
+            } else emptyList()
+            val marks = (preMarks + seg.marks.mapNotNull { m ->
+                val t = m.t - latency + shift
                 if (t < 0 || (duration > 0 && t > duration)) null else ClipMeta.Mark(t, m.box)
-            }
+            }).sortedBy { it.t }
             ClipMeta.write(result, ClipMeta.Meta(duration, seg.rotation, seg.aspect, marks))
             ClipMeta.makeThumbnail(result, marks.firstOrNull()?.t)
         }
@@ -335,9 +365,11 @@ class EventRecorder(
         private const val MIN_TAIL_MS = 1_000L
         /** 单个事件片段最长时长（持续移动时每 60 秒自动切段保存，回放里立刻可见） */
         const val MAX_CLIP_MS = 60_000L
-        /** 运动框记录间隔与单段上限 */
-        private const val MARK_INTERVAL_MS = 400L
-        private const val MAX_MARKS = 300
+        /** 运动框记录间隔与单段上限：录像期间每 100 ms 分析一次，这里按 120 ms 落一条，回放时再插值 */
+        private const val MARK_INTERVAL_MS = 120L
+        private const val MAX_MARKS = 600
+        /** 录像启动延迟的上限，防止异常值把时间轴拉飞 */
+        private const val MAX_START_LATENCY_MS = 2_000L
         /** 录像超过这么久没有写入新画面，就认为相机到编码器的画面断了 */
         private const val STALL_MS = 5_000L
         /** 两次自动重连相机的最短间隔，避免反复重连 */

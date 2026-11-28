@@ -381,10 +381,11 @@ class MonitorService : LifecycleService() {
 
     private fun onAnalyzed(motion: Boolean, ratio: Float) {
         listeners.forEach { it.onMotion(motion, ratio, analyzer.areaThreshold) }
-        // 开了"只识别人和宠物"时，由识别结果决定是否录像；模型没加载成功则退回纯移动检测，避免漏录
-        if (motion && armed && !smartFilterActive()) {
-            recorder.onMotion()
+        if (motion && armed) {
+            // 运动框只要是画面里的移动就记录，和是否开启识别无关（回放时靠它标出移动位置）
             analyzer.lastBox?.let { recorder.onMotionBox(it, analyzer.frameRotation, analyzer.frameAspect) }
+            // 开了"只识别人和宠物"时，由识别结果决定是否录像；模型没加载成功则退回纯移动检测，避免漏录
+            if (!smartFilterActive()) recorder.onMotion()
         }
         // 事件录像中提高检测频率，结束判断和尾部裁剪更准
         analyzer.fastMode = recorder.inEvent
@@ -414,7 +415,6 @@ class MonitorService : LifecycleService() {
         main.post {
             if (best != null && armed) {
                 recorder.onMotion()
-                analyzer.lastBox?.let { recorder.onMotionBox(it, analyzer.frameRotation, analyzer.frameAspect) }
                 if (SystemClock.elapsedRealtime() - lastHitLogAt > HIT_LOG_MS) {
                     lastHitLogAt = SystemClock.elapsedRealtime()
                     RunLog.add(this, RunLog.Kind.AI, detectionText ?: "")
