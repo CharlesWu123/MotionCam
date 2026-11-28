@@ -76,9 +76,14 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 推送到 `main` 时会自动跑单元测试并打包 APK（在 Actions 页面的 Artifacts 里下载）。推送 `v*` 标签时还会自动创建 Release 并附上 APK：
 
 ```bash
-# 先在 app/build.gradle.kts 里递增 versionCode 和 versionName
+# 先在 app/build.gradle.kts 里递增 versionCode 和 versionName，
+# 再到 CHANGELOG.md 里加一节「## v1.1.1」写清这个版本改了什么
 git tag v1.1 && git push origin v1.1
 ```
+
+Release 说明由 CI 从 `CHANGELOG.md` 里取与标签同名的一节，再自动附上安装方法和 APK 的 SHA-256。没写这一节时会退回列出上一个标签以来的提交记录，并给出警告。
+
+补写或修改已有版本的说明：直接改 `CHANGELOG.md` 后执行 `gh release edit <标签> --notes-file <文件>`，或到 Releases 页面手动编辑。
 
 发版必须使用固定的正式签名密钥，否则用户无法覆盖安装旧版本。首次配置：
 
