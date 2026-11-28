@@ -75,6 +75,15 @@ class MonitorService : LifecycleService() {
     private var lastSchedule: Boolean? = null
     private var uiAttached = false
     private var lastUnpluggedWarnAt = 0L
+    /** 本次运行中水印叠加导致录像异常，已自动关闭（重启 App 后会再试） */
+    var watermarkBroken = false
+        private set
+
+    private fun disableWatermark(reason: String) {
+        if (watermarkBroken) return
+        watermarkBroken = true
+        RunLog.add(this, RunLog.Kind.RECORD, "$reason，自动关闭时间水印后重新连接相机")
+    }
 
     var armed = false
         private set
@@ -120,7 +129,21 @@ class MonitorService : LifecycleService() {
             override fun onRecordingChanged() = notifyState()
             override fun onEventStarted() = alerts.onEvent()
             override fun onClipSaved(file: File) = notifyState()
+            override fun onRecorderStalled() {
+                // 录像连续几秒没有画面写入：先关掉水印叠加（最常见的画面通路故障点），再重新连接相机
+                if (watermarkEffect != null) disableWatermark("录像没有写入画面")
+                if (cameraProvider != null) bindCamera()
+            }
+            override fun onBlackClip(file: File) {
+                if (watermarkEffect != null) {
+                    disableWatermark("录像画面全黑")
+                    if (cameraProvider != null && !recorder.inEvent) bindCamera()
+                } else {
+                    RunLog.add(this@MonitorService, RunLog.Kind.RECORD, "录像画面全黑，且未使用水印叠加")
+                }
+            }
         })
+        recorder.sceneLuma = { analyzer.meanLuma }
         startInForeground()
         ClipStore.clearCache(this)
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -294,7 +317,7 @@ class MonitorService : LifecycleService() {
         val capture = captureBuilder.build()
 
         watermarkEffect?.close()
-        watermarkEffect = if (settings.watermark) Watermark.create() else null
+        watermarkEffect = if (settings.watermark && !watermarkBroken) Watermark.create() else null
         fun group(withEffect: Boolean): UseCaseGroup {
             val g = UseCaseGroup.Builder().addUseCase(pv).addUseCase(analysis).addUseCase(capture)
             if (withEffect) watermarkEffect?.let { g.addEffect(it) }
@@ -303,14 +326,23 @@ class MonitorService : LifecycleService() {
 
         try {
             provider.unbindAll()
+            var effectUsed = watermarkEffect != null
             try {
                 provider.bindToLifecycle(this, selector, group(true))
             } catch (e: Exception) {
                 // 个别设备不支持叠加效果，退回无水印
                 if (watermarkEffect == null) throw e
+                RunLog.add(this, RunLog.Kind.CAMERA, "水印叠加绑定失败，改为无水印：${e.message}")
                 provider.unbindAll()
                 provider.bindToLifecycle(this, selector, group(false))
+                effectUsed = false
             }
+            if (!effectUsed) {
+                watermarkEffect?.close()
+                watermarkEffect = null
+            }
+            RunLog.add(this, RunLog.Kind.CAMERA, "相机已连接：${res.label} ${fps} 帧" +
+                if (effectUsed) "，时间水印" else "")
             preview = pv
             recorder.capture = capture
             recorder.videoBitRate = Settings.bitRateFor(res, fps)

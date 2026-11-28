@@ -7,6 +7,19 @@ import org.junit.Test
 
 class HelpersTest {
 
+    @Test fun keepWholeSegmentWhenNoEnd() {
+        // 停止监控时 endAt 曾为 0，旧算法 (Long.MAX_VALUE - from) * 1000 溢出成负数，合成出空白录像
+        assertEquals(Long.MAX_VALUE, EventRecorder.keepUs(0L, 0L, 1_000L))
+        assertEquals(Long.MAX_VALUE, EventRecorder.keepUs(3_000L, 0L, 1_000L))
+    }
+
+    @Test fun keepTrimsTailAndKeepsMinimum() {
+        // 段从 10_000 开始，事件从段内 2_000 ms 起，结束于 15_000 → 保留 3 秒
+        assertEquals(3_000_000L, EventRecorder.keepUs(2_000L, 15_000L, 10_000L))
+        // 结束点早于起点时至少保留 1 秒
+        assertEquals(1_000_000L, EventRecorder.keepUs(2_000L, 10_500L, 10_000L))
+    }
+
     @Test fun pinLockoutGrowsAndCaps() {
         assertEquals(0L, Settings.pinLockoutMs(0))
         assertEquals(0L, Settings.pinLockoutMs(4))

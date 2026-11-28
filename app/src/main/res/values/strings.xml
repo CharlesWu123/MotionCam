@@ -65,6 +65,7 @@
     <string name="warn_unplugged_short">未在充电，长时间监控建议接上充电器</string>
     <string name="warn_degraded_fmt">手机温度偏高（电池 %.1f℃），已临时降到 480P / 15 帧，降温后自动恢复</string>
     <string name="warn_low_battery_title">电量低，已降低画质</string>
+    <string name="warn_watermark_off">时间水印在这台手机上导致录像异常，本次已自动关闭</string>
     <string name="warn_low_battery_text_fmt">电量 %d%% 且未充电，已降到 480P / 15 帧，接上充电器后恢复</string>
     <string name="pre_roll_short_fmt">预录 %d 秒</string>
 

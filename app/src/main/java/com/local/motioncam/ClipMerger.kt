@@ -32,6 +32,24 @@ object ClipMerger {
         }
     }
 
+    /** 文件里是否至少有一帧视频（停止过快、合成异常时会得到只有文件头或只有音频的 MP4） */
+    fun hasVideo(file: File): Boolean {
+        if (!file.isFile || file.length() == 0L) return false
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(file.absolutePath)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: return false
+            ex.selectTrack(track)
+            ex.readSampleData(ByteBuffer.allocate(4 * 1024 * 1024), 0) >= 0
+        } catch (e: Exception) {
+            false
+        } finally {
+            ex.release()
+        }
+    }
+
     private fun rotation(file: File): Int {
         val r = MediaMetadataRetriever()
         return try {
@@ -66,6 +84,7 @@ object ClipMerger {
             val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
             var offsetUs = 0L
+            var videoSamples = 0
             for (part in parts) {
                 val ex = MediaExtractor().apply { setDataSource(part.file.absolutePath) }
                 val trackKind = HashMap<Int, String>()
@@ -89,6 +108,7 @@ object ClipMerger {
                     if (startUs >= 0 && kind != null && t >= startUs && (t - startUs) <= part.toUs) {
                         info.set(0, size, offsetUs + (t - startUs), ex.sampleFlags.toCodecFlags())
                         muxer.writeSampleData(outTrack[kind]!!, buffer, info)
+                        if (kind == "video") videoSamples++
                         lastUs = maxOf(lastUs, t - startUs)
                     }
                     ex.advance()
@@ -99,6 +119,11 @@ object ClipMerger {
                 offsetUs += lastUs + FRAME_GAP_US
             }
             muxer.stop()
+            if (videoSamples == 0) {
+                // 一帧视频都没写进去，输出的是空白文件，按失败处理
+                out.delete()
+                return false
+            }
             return true
         } catch (e: Exception) {
             out.delete()

@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import androidx.camera.video.ExperimentalPersistentRecording
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
@@ -34,6 +33,10 @@ class EventRecorder(
         fun onRecordingChanged()
         fun onEventStarted()
         fun onClipSaved(file: File)
+        /** 录像好几秒没有写入任何画面（相机到编码器的画面断了），需要重新连接相机 */
+        fun onRecorderStalled()
+        /** 保存的录像画面几乎全黑，而检测画面是亮的：录像画面通路有问题 */
+        fun onBlackClip(file: File)
     }
 
     private inner class Segment(val file: File, val event: Boolean) {
@@ -52,10 +55,18 @@ class EventRecorder(
         val marks = ArrayList<ClipMeta.Mark>()
         var rotation = 0
         var aspect = 4f / 3f
+        /** 最近一次录像时长有增长的时刻，用来发现"在录但没有画面写入" */
+        var lastProgressAt = startedAt
+        var recordedNs = 0L
+        /** 事件期间检测画面的最高平均亮度，用来判断录像是否异常全黑 */
+        var sceneLuma = 0f
     }
 
     var capture: VideoCapture<Recorder>? = null
     var videoBitRate: Int = settings.videoBitRate
+    /** 当前检测画面的平均亮度（0~255） */
+    var sceneLuma: () -> Float = { 0f }
+    private var lastStallAt = 0L
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -75,6 +86,7 @@ class EventRecorder(
     fun onMotion() {
         if (!active) return
         lastMotionAt = SystemClock.elapsedRealtime()
+        current?.let { it.sceneLuma = maxOf(it.sceneLuma, sceneLuma()) }
         val c = current
         if (c == null) {
             if (pendingStartEvent != null) {
@@ -113,6 +125,13 @@ class EventRecorder(
         if (pendingStartEvent != null) return
         val now = SystemClock.elapsedRealtime()
         val c = current
+        if (c != null && now - c.lastProgressAt > STALL_MS && now - lastStallAt > STALL_RETRY_MS) {
+            lastStallAt = now
+            RunLog.add(context, RunLog.Kind.RECORD,
+                "录像 ${STALL_MS / 1000} 秒没有写入画面（已录 ${c.recordedNs / 1_000_000} ms），重新连接相机")
+            callback.onRecorderStalled()
+            return
+        }
         when {
             c == null -> if (preRollMs > 0) start(event = false)
             !c.isEvent -> if (now - c.startedAt >= SEGMENT_MS) {
@@ -135,11 +154,16 @@ class EventRecorder(
         tick()
     }
 
-    /** 停止监控：事件段照常保存，预录段丢弃 */
+    /** 停止监控：事件段照常保存（尾部同样裁到移动停止后 POST_MOTION_MS），预录段丢弃 */
     fun disarm() {
         active = false
         pendingStartEvent = null
-        current?.let { stop(it) }
+        current?.let {
+            if (it.isEvent && it.endAt == 0L) {
+                it.endAt = minOf(SystemClock.elapsedRealtime(), lastMotionAt + POST_MOTION_MS)
+            }
+            stop(it)
+        }
         previousFile?.delete()
         previousFile = null
     }
@@ -159,7 +183,6 @@ class EventRecorder(
     private fun reserveBytes(): Long = (videoBitRate.toLong() + Settings.AUDIO_BIT_RATE) * (MAX_CLIP_MS / 1000) / 8
 
     @SuppressLint("MissingPermission")
-    @androidx.annotation.OptIn(ExperimentalPersistentRecording::class)
     private fun start(event: Boolean): Segment? {
         val cap = capture ?: return null
         ClipStore.enforceLimit(context, settings.limitBytes, reserveBytes())
@@ -168,10 +191,19 @@ class EventRecorder(
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             pending = pending.withAudioEnabled()
         }
-        // 持久录制：预览界面接入/断开导致相机重新绑定时，录像不中断
-        pending = pending.asPersistentRecording()
+        // 不用持久录制（实验接口）：重新绑定相机前都会先结束当前段，用不到它
         seg.recording = pending.start(ContextCompat.getMainExecutor(context)) { e ->
-            if (e is VideoRecordEvent.Finalize) onFinalized(seg, e)
+            when (e) {
+                is VideoRecordEvent.Status -> {
+                    val ns = e.recordingStats.recordedDurationNanos
+                    if (ns > seg.recordedNs) {
+                        seg.recordedNs = ns
+                        seg.lastProgressAt = SystemClock.elapsedRealtime()
+                    }
+                }
+                is VideoRecordEvent.Finalize -> onFinalized(seg, e)
+                else -> {}
+            }
         }
         current = seg
         callback.onRecordingChanged()
@@ -194,6 +226,13 @@ class EventRecorder(
         val ok = seg.file.length() > 0 &&
             (!e.hasError() || e.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ||
                 e.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED)
+        if (e.hasError() || (seg.isEvent && !ok)) {
+            RunLog.add(context, RunLog.Kind.RECORD,
+                "${if (seg.isEvent) "事件段" else "预录段"}结束：${errorName(e.error)}，" +
+                    "${seg.file.length() / 1024} KB，${seg.recordedNs / 1_000_000} ms" +
+                    (e.cause?.let { "，${it.javaClass.simpleName}: ${it.message}" } ?: "") +
+                    if (ok) "" else "，已丢弃")
+        }
 
         if (!ok) {
             seg.file.delete()
@@ -209,9 +248,19 @@ class EventRecorder(
             val pre = preRollMs
             worker.execute {
                 val out = buildClip(seg, pre)
+                val luma = out?.let { ClipMeta.thumbLuma(it) }
+                if (out == null) {
+                    RunLog.add(context, RunLog.Kind.RECORD, "事件录像合成失败，${seg.recordedNs / 1_000_000} ms")
+                } else {
+                    RunLog.add(context, RunLog.Kind.RECORD,
+                        "保存 ${out.name}，${ClipMeta.read(out)?.durationMs?.div(1000) ?: 0} 秒，" +
+                            "画面亮度 ${luma?.toInt() ?: -1}，检测画面亮度 ${seg.sceneLuma.toInt()}")
+                }
+                val black = out != null && luma != null && luma < BLACK_LUMA && seg.sceneLuma > BRIGHT_SCENE_LUMA
                 main.post {
                     ClipStore.enforceLimit(context, settings.limitBytes, 0, current?.file)
                     out?.let { callback.onClipSaved(it) }
+                    if (black) callback.onBlackClip(out!!)
                 }
             }
         }
@@ -245,19 +294,22 @@ class EventRecorder(
         }
         val fromInSeg = if (pre > 0) maxOf(0L, seg.motionOffsetMs - pre) else seg.motionOffsetMs
         // 末尾只保留到"移动停止 + POST_MOTION_MS"，切段时有 1 秒巡检误差也能裁齐
-        val endInSeg = if (seg.endAt > 0)
-            (seg.endAt - seg.startedAt).coerceIn(fromInSeg + MIN_TAIL_MS, Long.MAX_VALUE)
-        else Long.MAX_VALUE
-        parts.add(ClipMerger.Part(seg.file, fromInSeg * 1000, (endInSeg - fromInSeg) * 1000))
+        parts.add(ClipMerger.Part(seg.file, fromInSeg * 1000, keepUs(fromInSeg, seg.endAt, seg.startedAt)))
         if (parts.size == 1) wallStart += fromInSeg
 
         val out = ClipStore.newClipFile(context, wallStart)
         val noTrim = parts.size == 1 && fromInSeg == 0L && parts[0].toUs == Long.MAX_VALUE
         val ok = if (noTrim) seg.file.renameTo(out) else ClipMerger.merge(parts, out)
         // 合并失败时至少保住事件段本身
-        val result = if (ok) out else if (seg.file.renameTo(out)) out else null
+        var result = if (ok) out else if (seg.file.renameTo(out)) out else null
         seg.file.delete()
         prev?.delete()
+        // 没有任何视频帧的文件（录制刚开始就停止等）直接丢弃，不在回放里留下空白录像
+        if (result != null && !ClipMerger.hasVideo(result)) {
+            RunLog.add(context, RunLog.Kind.RECORD, "录像没有画面，已丢弃（${seg.recordedNs / 1_000_000} ms）")
+            result.delete()
+            result = null
+        }
         if (result != null) {
             // 事件段在输出文件里的位置：合并时以实际对齐到的关键帧为准；直接改名或合并失败时就是原文件
             val segPart = parts.last()
@@ -286,5 +338,37 @@ class EventRecorder(
         /** 运动框记录间隔与单段上限 */
         private const val MARK_INTERVAL_MS = 400L
         private const val MAX_MARKS = 300
+        /** 录像超过这么久没有写入新画面，就认为相机到编码器的画面断了 */
+        private const val STALL_MS = 5_000L
+        /** 两次自动重连相机的最短间隔，避免反复重连 */
+        private const val STALL_RETRY_MS = 30_000L
+        /** 录像缩略图平均亮度低于该值算全黑；检测画面亮度高于该值才判断（夜里本来就黑的不算） */
+        private const val BLACK_LUMA = 12f
+        private const val BRIGHT_SCENE_LUMA = 40f
+
+        /**
+         * 事件段从 fromInSegMs 起需要保留的时长（微秒）。endAt 为 0 表示不裁尾，返回 Long.MAX_VALUE。
+         * 之前直接用 (Long.MAX_VALUE - from) * 1000 计算，会溢出成负数，导致合成出没有画面的空白录像。
+         */
+        internal fun keepUs(fromInSegMs: Long, endAt: Long, startedAt: Long): Long {
+            if (endAt <= 0L) return Long.MAX_VALUE
+            val endInSeg = maxOf(endAt - startedAt, fromInSegMs + MIN_TAIL_MS)
+            return (endInSeg - fromInSegMs) * 1000
+        }
+
+        private fun errorName(code: Int): String = when (code) {
+            VideoRecordEvent.Finalize.ERROR_NONE -> "正常"
+            VideoRecordEvent.Finalize.ERROR_UNKNOWN -> "未知错误"
+            VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> "文件大小超限"
+            VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "存储空间不足"
+            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> "相机画面中断"
+            VideoRecordEvent.Finalize.ERROR_INVALID_OUTPUT_OPTIONS -> "输出参数无效"
+            VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED -> "编码失败"
+            VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR -> "录像器出错"
+            VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "没有录到画面"
+            VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED -> "时长超限"
+            VideoRecordEvent.Finalize.ERROR_RECORDING_GARBAGE_COLLECTED -> "录像对象被回收"
+            else -> "错误 $code"
+        }
     }
 }

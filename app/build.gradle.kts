@@ -24,8 +24,8 @@ android {
         minSdk = 24
         targetSdk = 34
         // 每次发版递增 versionCode，否则部分手机覆盖安装会失败
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.1.1"
     }
 
     signingConfigs {
@@ -41,8 +41,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // 暂不开启 R8：v1.1 开启后真机上录像无画面/全黑，v1.0 未压缩时录像正常。排查清楚前保持关闭
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // 没配置正式密钥时退回 debug 签名，保证本地也能打出可安装的包
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")

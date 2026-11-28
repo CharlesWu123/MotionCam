@@ -14,7 +14,7 @@ object RunLog {
 
     enum class Kind(val label: String) {
         START("启动"), ARM("布防"), DISARM("撤防"), CRASH("崩溃"), RECOVER("恢复"),
-        CAMERA("相机"), THERMAL("温度"), BATTERY("电量"), OVERWRITE("覆盖"),
+        CAMERA("相机"), RECORD("录像"), THERMAL("温度"), BATTERY("电量"), OVERWRITE("覆盖"),
     }
 
     class Entry(val time: Long, val kind: String, val text: String)

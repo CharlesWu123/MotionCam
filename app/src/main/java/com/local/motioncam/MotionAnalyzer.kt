@@ -49,6 +49,11 @@ class MotionAnalyzer(
     var lowLight: Boolean = false
         private set
 
+    /** 最近一帧检测画面的平均亮度（0~255） */
+    @Volatile
+    var meanLuma: Float = 0f
+        private set
+
     /**
      * 最近一次移动目标的外接框，分析图像（传感器方向、未旋转）坐标 0~1：left, top, right, bottom；
      * 没有移动时为 null。换算到录像画面用 [BoxMapper]。
@@ -182,6 +187,7 @@ class MotionAnalyzer(
         }
         // 弱光：平均亮度低于 LOW_LIGHT_ON 进入，高于 LOW_LIGHT_OFF 退出（带回差，避免来回切换）
         val mean = (sumCur / n).toFloat()
+        meanLuma = mean
         if (!lowLight && mean < LOW_LIGHT_ON) lowLight = true
         else if (lowLight && mean > LOW_LIGHT_OFF) lowLight = false
         val noise = if (lowLight) LOW_LIGHT_NOISE_SCALE else 1f

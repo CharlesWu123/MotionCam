@@ -81,6 +81,30 @@ object ClipMeta {
         bmp?.let { saveThumb(clip, it); it.recycle() }
     }
 
+    /** 缩略图的平均亮度（0~255），没有缩略图时返回 null；用来发现画面全黑的录像 */
+    fun thumbLuma(clip: File): Float? {
+        val bmp = BitmapFactory.decodeFile(thumbFile(clip).absolutePath) ?: return null
+        return try {
+            val step = maxOf(1, minOf(bmp.width, bmp.height) / 40)
+            var sum = 0.0
+            var count = 0
+            var y = 0
+            while (y < bmp.height) {
+                var x = 0
+                while (x < bmp.width) {
+                    val c = bmp.getPixel(x, y)
+                    sum += 0.299 * ((c shr 16) and 0xFF) + 0.587 * ((c shr 8) and 0xFF) + 0.114 * (c and 0xFF)
+                    count++
+                    x += step
+                }
+                y += step
+            }
+            if (count == 0) null else (sum / count).toFloat()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
     fun durationMs(clip: File): Long {
         val r = MediaMetadataRetriever()
         return try {
