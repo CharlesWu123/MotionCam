@@ -111,6 +111,8 @@
     <string name="pre_roll_hint">开启后布防期间会一直在后台缓存录像，耗电和存储写入会增加</string>
     <string name="watermark">画面叠加时间水印</string>
     <string name="watermark_hint">录像左上角显示录制时间，不影响预览</string>
+    <string name="show_box">回放时显示检测框</string>
+    <string name="show_box_hint">用红框标出画面里发生移动的区域。关掉后回放画面更干净；框的位置一直有记录，随时打开都能看到</string>
     <string name="section_alert">本地提醒</string>
     <string name="alert_notify">通知栏提醒</string>
     <string name="alert_vibrate">振动</string>

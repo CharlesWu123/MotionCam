@@ -37,6 +37,7 @@ class PlayerActivity : AppCompatActivity() {
     private var playlist: MutableList<String> = mutableListOf()
     private var index = 0
     private var player: MediaPlayer? = null
+    private lateinit var settings: Settings
     private var speedIdx = 1
     private var frameMs = 33
     private var userSeeking = false
@@ -68,6 +69,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_player)
+        settings = Settings(this)
         playlist = (intent.getStringArrayExtra(EXTRA_PLAYLIST)?.toMutableList()
             ?: listOfNotNull(intent.getStringExtra(EXTRA_PATH)).toMutableList())
         index = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, maxOf(0, playlist.size - 1))
@@ -83,6 +85,8 @@ class PlayerActivity : AppCompatActivity() {
         titleText = findViewById(R.id.playerTitle)
         sub = findViewById(R.id.playerSub)
         boxView = findViewById(R.id.motionBox)
+        // 没开「回放时显示检测框」就完全不画框，也不启动刷新，省电省事
+        if (settings.showBox) handler.post(boxTick) else boxView.visibility = View.GONE
         // 运动框覆盖层跟随视频画面的实际大小（两者都居中）
         video.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             val lp = boxView.layoutParams
@@ -138,7 +142,6 @@ class PlayerActivity : AppCompatActivity() {
         }
         open(index)
         handler.post(progress)
-        handler.post(boxTick)
     }
 
     override fun onPause() {

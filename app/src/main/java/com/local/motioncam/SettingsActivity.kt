@@ -282,6 +282,7 @@ class SettingsActivity : AppCompatActivity() {
             group.addView(choiceChip(label, checked = sec == settings.preRollSec) { settings.preRollSec = sec })
         }
         switch(R.id.watermarkSwitch, settings.watermark) { settings.watermark = it }
+        switch(R.id.showBoxSwitch, settings.showBox) { settings.showBox = it }
     }
 
     // ---------------- 提醒 ----------------

@@ -190,6 +190,14 @@
                         style="@style/SettingsHint"
                         android:text="@string/watermark_hint" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/showBoxSwitch"
+                        style="@style/SettingsSwitch"
+                        android:text="@string/show_box" />
+                    <TextView
+                        style="@style/SettingsHint"
+                        android:text="@string/show_box_hint" />
+
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

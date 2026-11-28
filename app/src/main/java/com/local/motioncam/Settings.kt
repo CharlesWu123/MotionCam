@@ -46,6 +46,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("watermark", true)
         set(v) = prefs.edit().putBoolean("watermark", v).apply()
 
+    /** 回放时是否用红框标出移动区域（默认不显示） */
+    var showBox: Boolean
+        get() = prefs.getBoolean("show_box", false)
+        set(v) = prefs.edit().putBoolean("show_box", v).apply()
+
     var alertVibrate: Boolean
         get() = prefs.getBoolean("alert_vibrate", false)
         set(v) = prefs.edit().putBoolean("alert_vibrate", v).apply()
