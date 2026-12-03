@@ -147,6 +147,16 @@ class PlayerActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         if (video.isPlaying) pause()
+        // 退到后台就不用再算框的位置了
+        handler.removeCallbacks(boxTick)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (settings.showBox) {
+            handler.removeCallbacks(boxTick)
+            handler.post(boxTick)
+        }
     }
 
     override fun onDestroy() {

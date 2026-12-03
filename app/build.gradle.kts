@@ -28,8 +28,8 @@ android {
         minSdk = 24
         targetSdk = 34
         // 每次发版递增 versionCode，否则部分手机覆盖安装会失败
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.2.1"
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         // TensorFlow Lite 只带手机用的 ABI，省掉模拟器用的 x86 库
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

@@ -39,6 +39,17 @@ class EventRecorder(
         fun onBlackClip(file: File)
     }
 
+    /**
+     * 预录素材：上一段的文件，连同它自己的运动框和启动延迟。
+     * 放在 Segment 上而不是全局字段，避免后台合成时被下一次事件改动（原来的写法有竞态，
+     * 会导致片段开头的运动框丢失或错位）。
+     */
+    private class Preroll(
+        val file: File,
+        val marks: List<ClipMeta.Mark> = emptyList(),
+        val latencyMs: Long = 0L,
+    )
+
     private inner class Segment(val file: File, val event: Boolean) {
         val startedAt = SystemClock.elapsedRealtime()
         val wallStart = System.currentTimeMillis()
@@ -48,7 +59,7 @@ class EventRecorder(
         /** 事件开始时刻距本段开头的毫秒数 */
         var motionOffsetMs = 0L
         /** 事件可用的上一段（预录素材） */
-        var previous: File? = null
+        var previous: Preroll? = null
         /** 事件结束时刻（移动停止 + 保留时长），用于把片段尾部精确裁掉 */
         var endAt = 0L
         /** 运动框记录：t 为距本段开头的毫秒数 */
@@ -65,6 +76,8 @@ class EventRecorder(
         var startLatencyMs = -1L
         /** 事件期间检测画面的最高平均亮度，用来判断录像是否异常全黑 */
         var sceneLuma = 0f
+        /** 本段内最后一次确认移动的时刻（距段开头的毫秒数），用于日志判断片段是不是被提前截断 */
+        var lastMotionMs = 0L
     }
 
     var capture: VideoCapture<Recorder>? = null
@@ -76,14 +89,18 @@ class EventRecorder(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var current: Segment? = null
-    private var previousFile: File? = null
-    /** 预录段（上一段）里记录的运动框，拼接进片段开头时要用 */
-    private var previousMarks: List<ClipMeta.Mark> = emptyList()
-    private var previousLatencyMs = 0L
+    private var previousPreroll: Preroll? = null
     private var lastMotionAt = 0L
     private var active = false
     /** 正在等待上一段 Finalize 完成后自动开启的新段类型（避免 CameraX Recorder 报"已有录制未结束"） */
     private var pendingStartEvent: Boolean? = null
+    /**
+     * 有一段录像正在收尾（已调用 stop，还没收到 Finalize）。
+     * 这期间绝对不能再 start，否则 CameraX 的 Recorder 还在忙，新录制会失败甚至抛异常。
+     */
+    private var awaitingFinalize = false
+    /** 进入等待收尾的时刻，超过 FINALIZE_TIMEOUT_MS 还没收到 Finalize 就放弃等待，否则会一直卡住不再录像 */
+    private var awaitingSince = 0L
 
     val recording get() = current != null
     val inEvent get() = current?.isEvent == true
@@ -94,21 +111,24 @@ class EventRecorder(
     fun onMotion() {
         if (!active) return
         lastMotionAt = SystemClock.elapsedRealtime()
-        current?.let { it.sceneLuma = maxOf(it.sceneLuma, sceneLuma()) }
+        current?.let {
+            it.sceneLuma = maxOf(it.sceneLuma, sceneLuma())
+            it.lastMotionMs = maxOf(it.lastMotionMs, lastMotionAt - it.startedAt)
+        }
         val c = current
         if (c == null) {
-            if (pendingStartEvent != null) {
-                // 上一段正在收尾，马上要开的新段直接升级为事件段
+            if (awaitingFinalize) {
+                // 上一段正在收尾：等它释放 Recorder 后直接开一个事件段
                 pendingStartEvent = true
             } else {
-                start(event = true)?.let { it.previous = takePrevious() }
+                start(event = true)?.let { it.previous = takePreroll() }
                 callback.onEventStarted()
             }
         } else if (!c.isEvent) {
             c.isEvent = true
             c.eventAt = lastMotionAt
             c.motionOffsetMs = lastMotionAt - c.startedAt
-            c.previous = takePrevious()
+            c.previous = takePreroll()
             callback.onEventStarted()
             callback.onRecordingChanged()
         }
@@ -129,8 +149,14 @@ class EventRecorder(
     /** 每秒调用一次 */
     fun tick() {
         if (!active) return
-        if (pendingStartEvent != null) return
         val now = SystemClock.elapsedRealtime()
+        if (awaitingFinalize) {
+            if (now - awaitingSince <= FINALIZE_TIMEOUT_MS) return
+            // Finalize 丢了（相机异常等）：放弃等待，否则之后永远不再开新段
+            awaitingFinalize = false
+            pendingStartEvent = null
+            RunLog.add(context, RunLog.Kind.RECORD, "等待录像收尾超过 ${FINALIZE_TIMEOUT_MS / 1000} 秒，重新开始")
+        }
         val c = current
         if (c != null && now - c.lastProgressAt > STALL_MS && now - lastStallAt > STALL_RETRY_MS) {
             lastStallAt = now
@@ -147,7 +173,15 @@ class EventRecorder(
             now - lastMotionAt > POST_MOTION_MS && now - c.eventAt > MIN_EVENT_MS -> {
                 c.endAt = lastMotionAt + POST_MOTION_MS
                 // 移动已结束：立刻结束本段并落盘保存；若开了预录，收尾后继续录预录段
-                if (preRollMs > 0) rollover(c, nextIsEvent = false) else stop(c)
+                if (preRollMs > 0) {
+                    rollover(c, nextIsEvent = false)
+                } else {
+                    // 没开预录：等 Finalize 释放 Recorder 后再按需开新段，不能直接 stop 后就 start
+                    pendingStartEvent = null
+                    awaitingFinalize = true
+                    awaitingSince = SystemClock.elapsedRealtime()
+                    stop(c)
+                }
             }
             now - c.eventAt >= MAX_CLIP_MS -> {
                 // 持续移动：每满 MAX_CLIP_MS 切段保存，监控中也能立刻在回放看到
@@ -169,24 +203,38 @@ class EventRecorder(
             if (it.isEvent && it.endAt == 0L) {
                 it.endAt = minOf(SystemClock.elapsedRealtime(), lastMotionAt + POST_MOTION_MS)
             }
+            // stop 之后 Recorder 还没释放，等 Finalize 再开新段；否则紧接着 arm() 会撞上"正在录制"
+            awaitingFinalize = true
+            awaitingSince = SystemClock.elapsedRealtime()
             stop(it)
         }
-        previousFile?.delete()
-        previousFile = null
-        previousMarks = emptyList()
+        previousPreroll?.file?.delete()
+        previousPreroll = null
+    }
+
+    /**
+     * 相机重新绑定后调用：VideoCapture 和它内部的 Recorder 已经换成新的实例，
+     * 旧录像的 Finalize 是否到达都不影响新实例，可以立即开始录制。
+     */
+    fun onCaptureReplaced() {
+        awaitingFinalize = false
+        pendingStartEvent = null
     }
 
     /** 先停止旧段，等 CameraX 回调 Finalize 释放 Recorder 后再开新段 */
     private fun rollover(seg: Segment, nextIsEvent: Boolean) {
         pendingStartEvent = nextIsEvent
+        awaitingFinalize = true
+        awaitingSince = SystemClock.elapsedRealtime()
         stop(seg)
     }
 
-    private fun takePrevious(): File? {
-        val p = previousFile
-        previousFile = null
-        previousMarks = emptyList()
-        return if (preRollMs > 0) p else p?.let { it.delete(); null }
+    /** 取走预录素材（文件 + 它自己的运动框和延迟）；没开预录时直接删掉 */
+    private fun takePreroll(): Preroll? {
+        val p = previousPreroll
+        previousPreroll = null
+        if (p == null) return null
+        return if (preRollMs > 0) p else p.file.delete().let { null }
     }
 
     private fun reserveBytes(): Long = (videoBitRate.toLong() + Settings.AUDIO_BIT_RATE) * (MAX_CLIP_MS / 1000) / 8
@@ -201,24 +249,31 @@ class EventRecorder(
             pending = pending.withAudioEnabled()
         }
         // 不用持久录制（实验接口）：重新绑定相机前都会先结束当前段，用不到它
-        seg.recording = pending.start(ContextCompat.getMainExecutor(context)) { e ->
-            when (e) {
-                is VideoRecordEvent.Status -> {
-                    val ns = e.recordingStats.recordedDurationNanos
-                    if (seg.startLatencyMs < 0L) {
-                        // 第一次拿到录制时长：墙钟过了 E，文件里只有 D，差值就是启动延迟
-                        val recordedMs = ns / 1_000_000
-                        seg.startLatencyMs =
-                            (SystemClock.elapsedRealtime() - seg.startedAt - recordedMs).coerceIn(0L, MAX_START_LATENCY_MS)
+        seg.recording = try {
+            pending.start(ContextCompat.getMainExecutor(context)) { e ->
+                when (e) {
+                    is VideoRecordEvent.Status -> {
+                        val ns = e.recordingStats.recordedDurationNanos
+                        if (seg.startLatencyMs < 0L) {
+                            // 第一次拿到录制时长：墙钟过了 E，文件里只有 D，差值就是启动延迟
+                            val recordedMs = ns / 1_000_000
+                            seg.startLatencyMs =
+                                (SystemClock.elapsedRealtime() - seg.startedAt - recordedMs).coerceIn(0L, MAX_START_LATENCY_MS)
+                        }
+                        if (ns > seg.recordedNs) {
+                            seg.recordedNs = ns
+                            seg.lastProgressAt = SystemClock.elapsedRealtime()
+                        }
                     }
-                    if (ns > seg.recordedNs) {
-                        seg.recordedNs = ns
-                        seg.lastProgressAt = SystemClock.elapsedRealtime()
-                    }
+                    is VideoRecordEvent.Finalize -> onFinalized(seg, e)
+                    else -> {}
                 }
-                is VideoRecordEvent.Finalize -> onFinalized(seg, e)
-                else -> {}
             }
+        } catch (e: Exception) {
+            // 上一段还没释放 Recorder 时可能抛异常：删掉空文件，下一次巡检再重试
+            RunLog.add(context, RunLog.Kind.RECORD, "开始录制失败：${e.javaClass.simpleName} ${e.message}")
+            seg.file.delete()
+            return null
         }
         current = seg
         callback.onRecordingChanged()
@@ -251,18 +306,20 @@ class EventRecorder(
 
         if (!ok) {
             seg.file.delete()
-            seg.previous?.delete()
-            previousMarks = emptyList()
+            seg.previous?.file?.delete()
+            previousPreroll = null
         } else if (!seg.isEvent) {
             if (active && preRollMs > 0) {
-                previousFile?.delete()
-                previousFile = seg.file
+                previousPreroll?.file?.delete()
                 // 预录段自己的运动框和启动延迟，拼接进片段开头时按它的时间轴换算
-                previousMarks = seg.marks.toList()
-                previousLatencyMs = if (seg.startLatencyMs > 0) seg.startLatencyMs else 0L
+                previousPreroll = Preroll(
+                    file = seg.file,
+                    marks = seg.marks.toList(),
+                    latencyMs = if (seg.startLatencyMs > 0) seg.startLatencyMs else 0L,
+                )
             } else {
                 seg.file.delete()
-                previousMarks = emptyList()
+                previousPreroll = null
             }
         } else {
             val pre = preRollMs
@@ -274,6 +331,7 @@ class EventRecorder(
                 } else {
                     RunLog.add(context, RunLog.Kind.RECORD,
                         "保存 ${out.name}，${ClipMeta.read(out)?.durationMs?.div(1000) ?: 0} 秒，" +
+                            "移动持续到 ${seg.lastMotionMs / 1000} 秒，" +
                             "画面亮度 ${luma?.toInt() ?: -1}，检测画面亮度 ${seg.sceneLuma.toInt()}")
                 }
                 val black = out != null && luma != null && luma < BLACK_LUMA && seg.sceneLuma > BRIGHT_SCENE_LUMA
@@ -286,12 +344,13 @@ class EventRecorder(
         }
 
         // 旧段已经完全释放 Recorder，安全启动下一段
+        awaitingFinalize = false
         val next = pendingStartEvent
         pendingStartEvent = null
         if (active && next != null && current == null) {
             val started = start(event = next)
             if (next && started != null) {
-                started.previous = takePrevious()
+                started.previous = takePreroll()
                 callback.onEventStarted()
             }
         }
@@ -307,10 +366,10 @@ class EventRecorder(
         // 事件开始时本段已录的时长不足预录时长，就从上一段末尾补
         if (pre > 0 && seg.motionOffsetMs < pre && prev != null) {
             val need = pre - seg.motionOffsetMs
-            val prevDurMs = ClipMerger.durationUs(prev) / 1000
+            val prevDurMs = ClipMerger.durationUs(prev.file) / 1000
             if (prevDurMs > 0) {
                 val from = maxOf(0L, prevDurMs - need)
-                parts.add(ClipMerger.Part(prev, from * 1000))
+                parts.add(ClipMerger.Part(prev.file, from * 1000))
                 wallStart -= (prevDurMs - from)
                 prevFromMs = from
             }
@@ -326,7 +385,7 @@ class EventRecorder(
         // 合并失败时至少保住事件段本身
         var result = if (ok) out else if (seg.file.renameTo(out)) out else null
         seg.file.delete()
-        prev?.delete()
+        prev?.file?.delete()
         // 没有任何视频帧的文件（录制刚开始就停止等）直接丢弃，不在回放里留下空白录像
         if (result != null && !ClipMerger.hasVideo(result)) {
             RunLog.add(context, RunLog.Kind.RECORD, "录像没有画面，已丢弃（${seg.recordedNs / 1_000_000} ms）")
@@ -341,8 +400,8 @@ class EventRecorder(
             val latency = if (seg.startLatencyMs > 0) seg.startLatencyMs else 0L
             val duration = ClipMeta.durationMs(result)
             // 预录段（拼在片段开头）的框：换算成"片段内时间"= 预录段文件时间 - 被用到的起点
-            val preMarks = if (prevFromMs >= 0) previousMarks.mapNotNull { m ->
-                val t = m.t - previousLatencyMs - prevFromMs
+            val preMarks = if (prevFromMs >= 0 && prev != null) prev.marks.mapNotNull { m ->
+                val t = m.t - prev.latencyMs - prevFromMs
                 if (t < 0) null else ClipMeta.Mark(t, m.box)
             } else emptyList()
             val marks = (preMarks + seg.marks.mapNotNull { m ->
@@ -370,6 +429,8 @@ class EventRecorder(
         private const val MAX_MARKS = 600
         /** 录像启动延迟的上限，防止异常值把时间轴拉飞 */
         private const val MAX_START_LATENCY_MS = 2_000L
+        /** 等 Finalize 的最长时间，超时后放弃等待继续录像 */
+        private const val FINALIZE_TIMEOUT_MS = 5_000L
         /** 录像超过这么久没有写入新画面，就认为相机到编码器的画面断了 */
         private const val STALL_MS = 5_000L
         /** 两次自动重连相机的最短间隔，避免反复重连 */

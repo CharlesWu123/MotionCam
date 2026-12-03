@@ -81,6 +81,7 @@ class MonitorService : LifecycleService() {
     private var detector: ObjectDetector? = null
     private var detectorFailed = false
     @Volatile private var lastDetectAt = 0L
+    private var lastDetectErrorAt = 0L
     private var lastHitLogAt = 0L
     /** 最近一次识别结果，显示在主界面，方便确认识别有没有在工作 */
     @Volatile
@@ -361,6 +362,8 @@ class MonitorService : LifecycleService() {
             preview = pv
             recorder.capture = capture
             recorder.videoBitRate = Settings.bitRateFor(res, fps)
+            // 换了新的 VideoCapture/Recorder 实例，不必再等旧录像收尾
+            recorder.onCaptureReplaced()
             boundSignature = cameraSignature()
             cameraError = null
             lastFrameAt = SystemClock.elapsedRealtime()
@@ -384,8 +387,9 @@ class MonitorService : LifecycleService() {
         if (motion && armed) {
             // 运动框只要是画面里的移动就记录，和是否开启识别无关（回放时靠它标出移动位置）
             analyzer.lastBox?.let { recorder.onMotionBox(it, analyzer.frameRotation, analyzer.frameAspect) }
-            // 开了"只识别人和宠物"时，由识别结果决定是否录像；模型没加载成功则退回纯移动检测，避免漏录
-            if (!smartFilterActive()) recorder.onMotion()
+            // 识别只决定"要不要开始录"。已经开始录之后，只要画面还有移动就继续录：
+            // 否则识别偶尔没命中（侧身、背对、被挡住、走近或走远变小）会让片段在物体还在动时被提前截断
+            if (!smartFilterActive() || recorder.inEvent) recorder.onMotion()
         }
         // 事件录像中提高检测频率，结束判断和尾部裁剪更准
         analyzer.fastMode = recorder.inEvent
@@ -406,7 +410,11 @@ class MonitorService : LifecycleService() {
         val hits = try {
             d.detect(image, settings.detectThreshold / 100f)
         } catch (e: Exception) {
-            RunLog.add(this, RunLog.Kind.AI, "识别出错：${e.javaClass.simpleName} ${e.message}")
+            // 识别出错时不要把日志刷满：30 秒最多记一条
+            if (now - lastDetectErrorAt > DETECT_ERROR_LOG_MS) {
+                lastDetectErrorAt = now
+                RunLog.add(this, RunLog.Kind.AI, "识别出错：${e.javaClass.simpleName} ${e.message}")
+            }
             return
         }
         val best = hits.firstOrNull()
@@ -630,6 +638,8 @@ class MonitorService : LifecycleService() {
         private const val DETECT_INTERVAL_MS = 400L
         /** 识别结果的日志间隔 */
         private const val HIT_LOG_MS = 5_000L
+        /** 识别出错时记录日志的间隔 */
+        private const val DETECT_ERROR_LOG_MS = 30_000L
         private const val HOT_C = 43f
         private const val COOL_C = 38f
         private const val LOW_PCT = 15
