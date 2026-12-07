@@ -73,7 +73,10 @@ class PlayerActivity : AppCompatActivity() {
         playlist = (intent.getStringArrayExtra(EXTRA_PLAYLIST)?.toMutableList()
             ?: listOfNotNull(intent.getStringExtra(EXTRA_PATH)).toMutableList())
         index = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, maxOf(0, playlist.size - 1))
-        if (playlist.isEmpty()) return finish()
+        if (playlist.isEmpty()) {
+            finish()
+            return
+        }
 
         video = findViewById(R.id.videoView)
         seekBar = findViewById(R.id.seekBar)
@@ -146,14 +149,14 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (video.isPlaying) pause()
+        if (::video.isInitialized && video.isPlaying) pause()
         // 退到后台就不用再算框的位置了
         handler.removeCallbacks(boxTick)
     }
 
     override fun onResume() {
         super.onResume()
-        if (settings.showBox) {
+        if (settings.showBox && ::boxView.isInitialized) {
             handler.removeCallbacks(boxTick)
             handler.post(boxTick)
         }
@@ -232,6 +235,8 @@ class PlayerActivity : AppCompatActivity() {
         val (t1, b1) = list[hi]
         val span = (t1 - t0).toFloat()
         if (span <= 0f) return b1
+        // 两条记录之间隔太久说明中间没动（片段合并了），不画框
+        if (span > BOX_MAX_GAP_MS) return null
         val k = ((posMs - t0) / span).coerceIn(0f, 1f)
         return FloatArray(4) { b0[it] + (b1[it] - b0[it]) * k }
     }
@@ -268,8 +273,13 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun seekTo(ms: Int) {
         val mp = player
-        if (mp != null && Build.VERSION.SDK_INT >= 26) mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
-        else video.seekTo(ms)
+        try {
+            if (mp != null && Build.VERSION.SDK_INT >= 26) mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
+            else video.seekTo(ms)
+        } catch (_: IllegalStateException) {
+            // VideoView 在页面不可见时会释放播放器，回来后新的还没准备好：忽略这次拖动
+            player = null
+        }
         seekBar.progress = ms
         posText.text = fmt(ms)
     }
@@ -350,6 +360,8 @@ class PlayerActivity : AppCompatActivity() {
         private const val BOX_INTERVAL_MS = 33L
         /** 第一条记录之前、最后一条记录之后仍然显示框的宽限时间 */
         private const val BOX_LEAD_MS = 150L
+        /** 相邻两条运动记录超过这个间隔就不插值 */
+        private const val BOX_MAX_GAP_MS = 500L
         private const val BOX_TAIL_MS = 300L
     }
 }

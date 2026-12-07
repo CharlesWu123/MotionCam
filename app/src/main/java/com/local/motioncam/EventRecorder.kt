@@ -19,7 +19,8 @@ import java.util.concurrent.Executors
 /**
  * 录像调度（全部在主线程调用）：
  * - 开启预录时，布防期间一直在缓存目录循环录 SEGMENT_MS 长的分段，只保留上一段；
- * - 检测到移动时，当前分段直接转为事件录像，移动结束 POST_MOTION_MS 后立刻停止并保存到回放；
+ * - 检测到移动时，当前分段直接转为事件录像，移动停止后等几秒（期间再动就接着录同一段），
+ *   确认结束了才停止并保存到回放，片段尾部裁到移动停止后 POST_MOTION_MS；
  * - 即使持续有移动，每满 MAX_EVENT_CLIP_MS 也会自动切段并把已录好的部分立刻保存到回放，
  *   无需等到手动停止监控就能在回放里看到；
  * - 事件结束后把"上一段的末尾 + 当前段"无损拼接成一个片段，开头正好包含移动前 N 秒。
@@ -99,6 +100,8 @@ class EventRecorder(
      * 这期间绝对不能再 start，否则 CameraX 的 Recorder 还在忙，新录制会失败甚至抛异常。
      */
     private var awaitingFinalize = false
+    /** 正在等收尾的那一段：晚到的其他段 Finalize 不能当作它 */
+    private var awaitingSeg: Segment? = null
     /** 进入等待收尾的时刻，超过 FINALIZE_TIMEOUT_MS 还没收到 Finalize 就放弃等待，否则会一直卡住不再录像 */
     private var awaitingSince = 0L
 
@@ -121,8 +124,11 @@ class EventRecorder(
                 // 上一段正在收尾：等它释放 Recorder 后直接开一个事件段
                 pendingStartEvent = true
             } else {
-                start(event = true)?.let { it.previous = takePreroll() }
-                callback.onEventStarted()
+                val started = start(event = true)
+                if (started != null) {
+                    started.previous = takePreroll()
+                    callback.onEventStarted()
+                }
             }
         } else if (!c.isEvent) {
             c.isEvent = true
@@ -154,6 +160,7 @@ class EventRecorder(
             if (now - awaitingSince <= FINALIZE_TIMEOUT_MS) return
             // Finalize 丢了（相机异常等）：放弃等待，否则之后永远不再开新段
             awaitingFinalize = false
+            awaitingSeg = null
             pendingStartEvent = null
             RunLog.add(context, RunLog.Kind.RECORD, "等待录像收尾超过 ${FINALIZE_TIMEOUT_MS / 1000} 秒，重新开始")
         }
@@ -170,8 +177,11 @@ class EventRecorder(
             !c.isEvent -> if (now - c.startedAt >= SEGMENT_MS) {
                 rollover(c, nextIsEvent = false)
             }
-            now - lastMotionAt > POST_MOTION_MS && now - c.eventAt > MIN_EVENT_MS -> {
-                c.endAt = lastMotionAt + POST_MOTION_MS
+            // 移动停止后多等 MERGE_GAP_MS：这期间又动起来就接着录进同一段，回放里不会碎成很多段；
+            // 保存时尾部仍裁到"移动停止 + POST_MOTION_MS"，不会多出一段静止画面
+            now - lastMotionAt > POST_MOTION_MS + MERGE_GAP_MS && now - c.eventAt > MIN_EVENT_MS -> {
+                // 续录段（60 秒切段后接着录的那段）里一次移动都没有：不留一段静止画面
+                c.endAt = if (lastMotionAt <= c.startedAt) -1L else lastMotionAt + POST_MOTION_MS
                 // 移动已结束：立刻结束本段并落盘保存；若开了预录，收尾后继续录预录段
                 if (preRollMs > 0) {
                     rollover(c, nextIsEvent = false)
@@ -179,6 +189,7 @@ class EventRecorder(
                     // 没开预录：等 Finalize 释放 Recorder 后再按需开新段，不能直接 stop 后就 start
                     pendingStartEvent = null
                     awaitingFinalize = true
+                    awaitingSeg = c
                     awaitingSince = SystemClock.elapsedRealtime()
                     stop(c)
                 }
@@ -205,6 +216,7 @@ class EventRecorder(
             }
             // stop 之后 Recorder 还没释放，等 Finalize 再开新段；否则紧接着 arm() 会撞上"正在录制"
             awaitingFinalize = true
+            awaitingSeg = it
             awaitingSince = SystemClock.elapsedRealtime()
             stop(it)
         }
@@ -218,6 +230,7 @@ class EventRecorder(
      */
     fun onCaptureReplaced() {
         awaitingFinalize = false
+        awaitingSeg = null
         pendingStartEvent = null
     }
 
@@ -225,6 +238,7 @@ class EventRecorder(
     private fun rollover(seg: Segment, nextIsEvent: Boolean) {
         pendingStartEvent = nextIsEvent
         awaitingFinalize = true
+        awaitingSeg = seg
         awaitingSince = SystemClock.elapsedRealtime()
         stop(seg)
     }
@@ -307,7 +321,7 @@ class EventRecorder(
         if (!ok) {
             seg.file.delete()
             seg.previous?.file?.delete()
-            previousPreroll = null
+            if (previousPreroll === seg.previous) previousPreroll = null
         } else if (!seg.isEvent) {
             if (active && preRollMs > 0) {
                 previousPreroll?.file?.delete()
@@ -336,14 +350,16 @@ class EventRecorder(
                 }
                 val black = out != null && luma != null && luma < BLACK_LUMA && seg.sceneLuma > BRIGHT_SCENE_LUMA
                 main.post {
-                    ClipStore.enforceLimit(context, settings.limitBytes, 0, current?.file)
+                    ClipStore.enforceLimit(context, settings.limitBytes, 0, out)
                     out?.let { callback.onClipSaved(it) }
                     if (black) callback.onBlackClip(out!!)
                 }
             }
         }
 
-        // 旧段已经完全释放 Recorder，安全启动下一段
+        // 只有正在等的那一段收尾了，才能启动下一段；更早的段晚到的 Finalize 不算
+        if (awaitingSeg !== seg) return
+        awaitingSeg = null
         awaitingFinalize = false
         val next = pendingStartEvent
         pendingStartEvent = null
@@ -379,26 +395,46 @@ class EventRecorder(
         parts.add(ClipMerger.Part(seg.file, fromInSeg * 1000, keepUs(fromInSeg, seg.endAt, seg.startedAt)))
         if (parts.size == 1) wallStart += fromInSeg
 
-        val out = ClipStore.newClipFile(context, wallStart)
+        // 续录段里没有任何移动：整段丢弃
+        if (seg.endAt < 0L) {
+            seg.file.delete()
+            prev?.file?.delete()
+            RunLog.add(context, RunLog.Kind.RECORD, "续录段里没有移动，已丢弃")
+            return null
+        }
+        // 先在临时目录里合成，确认是有效视频后再挪进回放目录：
+        // 直接写进回放目录的话，中途被杀会留下打不开的半截文件，循环覆盖也可能把正在写的文件删掉
+        val tmp = File(ClipStore.cacheDir(context), "clip_${System.nanoTime()}.mp4")
         val noTrim = parts.size == 1 && fromInSeg == 0L && parts[0].toUs == Long.MAX_VALUE
-        val ok = if (noTrim) seg.file.renameTo(out) else ClipMerger.merge(parts, out)
+        val ok = if (noTrim) seg.file.renameTo(tmp) else ClipMerger.merge(parts, tmp)
         // 合并失败时至少保住事件段本身
-        var result = if (ok) out else if (seg.file.renameTo(out)) out else null
-        seg.file.delete()
-        prev?.file?.delete()
+        var result = if (ok) tmp else if (seg.file.renameTo(tmp)) tmp else null
         // 没有任何视频帧的文件（录制刚开始就停止等）直接丢弃，不在回放里留下空白录像
         if (result != null && !ClipMerger.hasVideo(result)) {
             RunLog.add(context, RunLog.Kind.RECORD, "录像没有画面，已丢弃（${seg.recordedNs / 1_000_000} ms）")
             result.delete()
             result = null
         }
-        if (result != null) {
+        // 合成和改名都没成功：保留事件段原文件，不能把素材删光
+        if (result == null) {
+            RunLog.add(context, RunLog.Kind.RECORD, "录像合成失败，保留原始分段 ${seg.file.name}")
+            return null
+        }
+        val out = ClipStore.newClipFile(context, wallStart)
+        if (!result.renameTo(out)) {
+            RunLog.add(context, RunLog.Kind.RECORD, "录像无法写入回放目录，保留原始分段 ${seg.file.name}")
+            if (result != seg.file) result.delete()
+            return null
+        }
+        seg.file.delete()
+        prev?.file?.delete()
+        run {
             // 事件段在输出文件里的位置：合并时以实际对齐到的关键帧为准；直接改名或合并失败时就是原文件
             val segPart = parts.last()
             val shift = if (ok && !noTrim) (segPart.outStartUs - segPart.srcStartUs) / 1000 else 0L
             // 再减掉录像启动延迟：运动框按墙钟记录，画面从第一帧才真正开始
-            val latency = if (seg.startLatencyMs > 0) seg.startLatencyMs else 0L
-            val duration = ClipMeta.durationMs(result)
+            val latency = if (seg.startLatencyMs > 0L) seg.startLatencyMs else 0L
+            val duration = ClipMeta.durationMs(out)
             // 预录段（拼在片段开头）的框：换算成"片段内时间"= 预录段文件时间 - 被用到的起点
             val preMarks = if (prevFromMs >= 0 && prev != null) prev.marks.mapNotNull { m ->
                 val t = m.t - prev.latencyMs - prevFromMs
@@ -408,10 +444,10 @@ class EventRecorder(
                 val t = m.t - latency + shift
                 if (t < 0 || (duration > 0 && t > duration)) null else ClipMeta.Mark(t, m.box)
             }).sortedBy { it.t }
-            ClipMeta.write(result, ClipMeta.Meta(duration, seg.rotation, seg.aspect, marks))
-            ClipMeta.makeThumbnail(result, marks.firstOrNull()?.t)
+            ClipMeta.write(out, ClipMeta.Meta(duration, seg.rotation, seg.aspect, marks))
+            ClipMeta.makeThumbnail(out, marks.firstOrNull()?.t)
         }
-        return result
+        return out
     }
 
     companion object {
@@ -419,6 +455,8 @@ class EventRecorder(
         private const val SEGMENT_MS = 30_000L
         /** 移动停止后继续录制的时长 */
         private const val POST_MOTION_MS = 1_500L
+        /** 移动停止后再等这么久，期间又动就并进同一段 */
+        private const val MERGE_GAP_MS = 3_000L
         private const val MIN_EVENT_MS = 1_200L
         /** 裁剪时至少保留的时长，避免片段过短 */
         private const val MIN_TAIL_MS = 1_000L

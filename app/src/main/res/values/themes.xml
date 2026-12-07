@@ -3,6 +3,8 @@
     <color name="brand">#4FC3F7</color>
     <color name="brand_dark">#0D47A1</color>
     <color name="rec_red">#FF5252</color>
+    <color name="state_scheduled">#FFB74D</color>
+    <color name="state_idle">#80FFFFFF</color>
     <color name="surface">#121418</color>
     <color name="surface_card">#1C1F26</color>
     <color name="text_secondary">#9AA3AF</color>

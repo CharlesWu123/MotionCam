@@ -40,14 +40,15 @@ class App : Application() {
         ))
     }
 
-    /** 崩溃后 3 秒自动重新打开 App 并恢复监控（需要"显示在其他应用上层"权限才能从后台拉起） */
+    /** 崩溃后自动重新打开 App 并恢复监控（需要"显示在其他应用上层"权限才能从后台拉起，否则发通知） */
     private fun installCrashRecovery() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
                 RunLog.add(this, RunLog.Kind.CRASH, "${e.javaClass.simpleName}: ${e.message ?: ""}".take(300))
                 val s = Settings(this)
-                if (s.autoRecover && s.armed) scheduleRelaunch(this, 3000)
+                // 和开机恢复一样：没有悬浮窗权限时系统不允许从后台直接打开界面，改为发通知
+                if (s.autoRecover && s.armed) BootReceiver.relaunchOrNotify(this)
             } catch (_: Throwable) {
             }
             previous?.uncaughtException(t, e)
@@ -89,10 +90,5 @@ class App : Application() {
                 .putExtra(EXTRA_AUTO_START, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        fun scheduleRelaunch(context: Context, delayMs: Long) {
-            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, relaunchIntent(context))
-        }
     }
 }

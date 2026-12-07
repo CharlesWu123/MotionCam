@@ -228,22 +228,66 @@ class SettingsActivity : AppCompatActivity() {
         val group = findViewById<ChipGroup>(R.id.detectThresholdGroup)
         fun buildChips() {
             group.removeAllViews()
-            val names = listOf(R.string.detect_loose, R.string.detect_normal, R.string.detect_strict)
+            val names = listOf(R.string.detect_very_loose, R.string.detect_loose, R.string.detect_normal, R.string.detect_strict)
             Settings.DETECT_OPTIONS.forEachIndexed { i, percent ->
                 group.addView(choiceChip(getString(names[i]), checked = percent == settings.detectThreshold) {
                     settings.detectThreshold = percent
                 })
             }
-            // 关掉识别时，严格程度不可选
+            // 关掉识别时，严格程度和目标不可选
             group.isEnabled = settings.smartFilter
             group.alpha = if (settings.smartFilter) 1f else 0.45f
         }
+        val targets = findViewById<ChipGroup>(R.id.detectTargetsGroup)
+        // 注意：MaterialSwitch 的监听是"替换"而不是"追加"，这个开关只能在一处设置监听
         switch(R.id.smartFilterSwitch, settings.smartFilter) {
             settings.smartFilter = it
             buildChips()
+            targets.isEnabled = it
+            targets.alpha = if (it) 1f else 0.45f
         }
         buildChips()
+        setupDetectTargets()
     }
+
+    /** 识别目标：人 和 宠物 分别勾选，至少留一个 */
+    private fun setupDetectTargets() {
+        val group = findViewById<ChipGroup>(R.id.detectTargetsGroup)
+        group.addView(toggleChip(getString(R.string.detect_target_person), settings.detectPerson) { on ->
+            if (!on && !settings.detectPet) return@toggleChip false
+            settings.detectPerson = on
+            true
+        })
+        group.addView(toggleChip(getString(R.string.detect_target_pet), settings.detectPet) { on ->
+            if (!on && !settings.detectPerson) return@toggleChip false
+            settings.detectPet = on
+            true
+        })
+        // 关掉识别时，目标不可选（开关变化由 setupSmartFilter 里的监听同步）
+        group.isEnabled = settings.smartFilter
+        group.alpha = if (settings.smartFilter) 1f else 0.45f
+    }
+
+    /** 可单独勾选和取消的标签；onToggle 返回 false 表示不接受这次切换，改回去 */
+    private fun toggleChip(text: String, checked: Boolean, onToggle: (Boolean) -> Boolean): Chip =
+        Chip(this).apply {
+            setChipDrawable(ChipDrawable.createFromAttributes(
+                this@SettingsActivity, null, 0, com.google.android.material.R.style.Widget_Material3_Chip_Filter
+            ))
+            this.text = text
+            isCheckable = true
+            isCheckedIconVisible = true
+            isChecked = checked
+            var guard = false
+            setOnCheckedChangeListener { _, v ->
+                if (guard) return@setOnCheckedChangeListener
+                if (!onToggle(v)) {
+                    guard = true
+                    isChecked = !v
+                    guard = false
+                }
+            }
+        }
 
     // ---------------- 关于 ----------------
 

@@ -148,6 +148,15 @@
 
                     <TextView
                         style="@style/SettingsLabel"
+                        android:text="@string/detect_targets" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/detectTargetsGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <TextView
+                        style="@style/SettingsLabel"
                         android:text="@string/detect_threshold" />
 
                     <com.google.android.material.chip.ChipGroup

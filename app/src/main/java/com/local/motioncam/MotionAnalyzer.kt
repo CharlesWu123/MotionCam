@@ -58,6 +58,17 @@ class MotionAnalyzer(
     var onMotionFrame: ((ImageProxy) -> Unit)? = null
 
     /**
+     * 请求重新校准背景。变焦或切换镜头后画面整体改变，不重建背景会被当成"整个画面剧烈变化"。
+     * 在分析线程上处理，避免和帧处理并发。
+     */
+    fun recalibrate() {
+        recalibrateRequested = true
+    }
+
+    @Volatile
+    private var recalibrateRequested = false
+
+    /**
      * 最近一次移动目标的外接框，分析图像（传感器方向、未旋转）坐标 0~1：left, top, right, bottom；
      * 没有移动时为 null。换算到录像画面用 [BoxMapper]。
      */
@@ -109,6 +120,15 @@ class MotionAnalyzer(
 
     /** 分析一帧但不关闭 image，方便调用方继续使用同一帧（如局域网实时画面） */
     fun process(image: ImageProxy) {
+        if (recalibrateRequested) {
+            recalibrateRequested = false
+            bg = null
+            prev = null
+            hitStreak = 0
+            lastBox = null
+            // 只用很短的热身，否则自动追焦频繁变焦时移动检测会被长期压住
+            warmupFrames = RECALIBRATE_WARMUP_FRAMES
+        }
         val now = System.currentTimeMillis()
         val interval = if (fastMode) FAST_INTERVAL_MS else FRAME_INTERVAL_MS
         if (now - lastAnalyzedAt < interval) return
@@ -238,6 +258,7 @@ class MotionAnalyzer(
             fg.fill(false)
             moving.fill(false)
             warmupFrames = maxOf(warmupFrames, 3)
+            hitStreak = 0
             return 0
         }
         return largestMovingBlob()
@@ -488,6 +509,8 @@ class MotionAnalyzer(
         private const val ALPHA_MOVING_FG = 0.003f
 
         private const val WARMUP_FRAMES = 10
+        /** 变焦/换镜头后重建背景时只热身几帧，太长会压住移动检测 */
+        private const val RECALIBRATE_WARMUP_FRAMES = 2
         private const val CONFIRM_FRAMES = 2
 
         /** 灵敏度 1~100 → 最小目标面积：1% ~ 0.02%（160x120 网格中约 192 ~ 4 格），按指数插值 */

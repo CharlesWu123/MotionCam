@@ -42,7 +42,9 @@ object ClipStore {
         File(cacheDir(context), "seg_${System.nanoTime()}$EXT")
 
     fun clearCache(context: Context) {
-        cacheDir(context).listFiles()?.forEach { it.delete() }
+        // 服务刚重建时，上一个实例的后台线程可能还在读这些分段来合成片段，刚写过的先不删
+        val now = System.currentTimeMillis()
+        cacheDir(context).listFiles()?.filter { now - it.lastModified() > 60_000L }?.forEach { it.delete() }
         // 清掉录像已被删除（如手动删文件）后残留的缩略图和运动记录
         val clips = list(context).map { it.nameWithoutExtension }.toSet()
         dir(context).listFiles { f -> f.name.endsWith(".json") || f.name.endsWith(".jpg") }
@@ -113,31 +115,36 @@ object ClipStore {
     // ---------------- 导出到相册 ----------------
 
     /** 复制到系统相册 Movies/本地监控，返回是否成功 */
-    fun exportToGallery(context: Context, file: File): Boolean = try {
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/本地监控")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+    fun exportToGallery(context: Context, file: File): Boolean {
+        var pending: android.net.Uri? = null
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/本地监控")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                pending = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
+                resolver.openOutputStream(pending!!)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(pending!!, values, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "本地监控")
+                dir.mkdirs()
+                val out = File(dir, file.name)
+                file.copyTo(out, overwrite = true)
+                MediaScannerConnection.scanFile(context, arrayOf(out.absolutePath), null, null)
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
-            resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        } else {
-            @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "本地监控")
-            dir.mkdirs()
-            val out = File(dir, file.name)
-            file.copyTo(out, overwrite = true)
-            MediaScannerConnection.scanFile(context, arrayOf(out.absolutePath), null, null)
+            true
+        } catch (e: Exception) {
+            // 半截的相册记录要删掉，否则相册里会留下一个打不开的空白视频
+            pending?.let { u -> try { context.contentResolver.delete(u, null, null) } catch (_: Exception) {} }
+            false
         }
-        true
-    } catch (e: Exception) {
-        false
     }
 
     // ---------------- 显示 ----------------

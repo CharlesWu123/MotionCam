@@ -19,7 +19,8 @@ object RunLog {
 
     class Entry(val time: Long, val kind: String, val text: String)
 
-    private const val MAX_LINES = 500
+    /** 事件多的日子一小时能记几百条，留 2000 条才够回看一整天 */
+    private const val MAX_LINES = 2000
     private val lock = Any()
 
     private fun file(context: Context) = File(context.filesDir, "run_log.txt")

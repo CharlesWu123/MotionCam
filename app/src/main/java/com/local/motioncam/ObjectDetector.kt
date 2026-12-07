@@ -29,8 +29,8 @@ class ObjectDetector private constructor(
     val info: String,
 ) : Closeable {
 
-    /** 一次识别结果：label 为 coco 标签名，框为模型输入图（含灰边）里的 0~1 坐标 */
-    class Hit(val label: String, val score: Float, val left: Float, val top: Float, val right: Float, val bottom: Float)
+    /** 一次识别结果：label 为 coco 标签名，score 为置信度 */
+    class Hit(val label: String, val score: Float)
 
     private class Outputs(val boxes: Int, val classes: Int, val scores: Int, val count: Int)
 
@@ -62,11 +62,12 @@ class ObjectDetector private constructor(
 
     /**
      * 对一帧做检测，返回得分不低于 [threshold] 的人/猫/狗，按得分从高到低。
+     * [crop] 非空时只识别正向画面里这个归一化范围（u0, v0, u1, v1）；平时都传运动区域，目标在模型输入里才够大。
      * 只在分析线程调用（解释器非线程安全）。
      */
     @Synchronized
-    fun detect(image: ImageProxy, threshold: Float): List<Hit> {
-        fillInput(image)
+    fun detect(image: ImageProxy, threshold: Float, crop: FloatArray? = null): List<Hit> {
+        fillInput(image, crop)
         val map = HashMap<Int, Any>()
         map[outputs.boxes] = boxes
         map[outputs.classes] = classes
@@ -85,15 +86,13 @@ class ObjectDetector private constructor(
             if (score < threshold) continue
             val name = labels.getOrNull(classValues[i].toInt()) ?: continue
             if (name !in TARGETS) continue
-            val b = boxes[0][i]
-            // 模型返回 [top, left, bottom, right]
-            found.add(Hit(name, score, b[1], b[0], b[3], b[2]))
+            found.add(Hit(name, score))
         }
         return found.sortedByDescending { it.score }
     }
 
     /** YUV_420_888 → 等比缩放 + 灰边 + RGB，直接写进模型输入缓冲，不经过 Bitmap */
-    private fun fillInput(image: ImageProxy) {
+    private fun fillInput(image: ImageProxy, crop: FloatArray?) {
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
@@ -106,21 +105,29 @@ class ObjectDetector private constructor(
         // 转 90/270 度后宽高互换
         val uprightW = if (rotation == 90 || rotation == 270) sh else sw
         val uprightH = if (rotation == 90 || rotation == 270) sw else sh
-        val fit = Letterbox.fit(uprightW, uprightH, size)
+        val u0 = crop?.getOrNull(0) ?: 0f
+        val v0 = crop?.getOrNull(1) ?: 0f
+        val u1 = crop?.getOrNull(2) ?: 1f
+        val v1 = crop?.getOrNull(3) ?: 1f
+        val fit = Letterbox.fit(
+            ((u1 - u0) * uprightW).toInt().coerceIn(1, uprightW),
+            ((v1 - v0) * uprightH).toInt().coerceIn(1, uprightH),
+            size,
+        )
         val pad = Letterbox.PAD
 
         input.rewind()
         for (oy in 0 until size) {
             val cy = oy - fit.top
             val insideRow = cy in 0 until fit.height
-            val uy = if (insideRow) (cy + 0.5f) / fit.height else 0f
+            val uy = if (insideRow) v0 + (cy + 0.5f) / fit.height * (v1 - v0) else 0f
             for (ox in 0 until size) {
                 val cx = ox - fit.left
                 var r = pad
                 var g = pad
                 var b = pad
                 if (insideRow && cx in 0 until fit.width) {
-                    val ux = (cx + 0.5f) / fit.width
+                    val ux = u0 + (cx + 0.5f) / fit.width * (u1 - u0)
                     // 正向坐标 → 传感器图像坐标（和 BoxMapper.toUpright 相反）
                     val bx: Float
                     val by: Float
@@ -158,6 +165,8 @@ class ObjectDetector private constructor(
         return if (i in 0 until buf.capacity()) buf.get(i).toInt() and 0xFF else 0
     }
 
+    // 和 detect 用同一把锁：识别跑一半时释放解释器会直接崩溃
+    @Synchronized
     override fun close() {
         try { interpreter.close() } catch (_: Exception) {}
     }
@@ -167,6 +176,34 @@ class ObjectDetector private constructor(
         const val LABELS = "coco_labels.txt"
         /** 只关心这几类：人、猫、狗 */
         val TARGETS = listOf("person", "cat", "dog")
+
+        /** 裁剪区域边长：运动框长边的倍数 */
+        private const val CROP_MARGIN = 2.2f
+        /** 裁剪区域最小边长：整幅画面短边的比例，太小只剩一块纹理，模型反而认不出 */
+        private const val MIN_CROP = 0.35f
+
+        /**
+         * 把运动框（传感器坐标 0~1 的 left, top, right, bottom）扩成一个正方形区域，
+         * 返回正向画面的归一化范围 (u0, v0, u1, v1)。整幅画面送进 320 像素的模型时，
+         * 远处的宠物只有一二十像素；只送这块区域，目标能放大好几倍。
+         */
+        fun cropRect(image: ImageProxy, box: FloatArray): FloatArray =
+            cropRect(image.width, image.height, image.imageInfo.rotationDegrees, box)
+
+        /** 同上，参数拆开方便单元测试 */
+        internal fun cropRect(width: Int, height: Int, rotation: Int, box: FloatArray): FloatArray {
+            val sw = width.toFloat()
+            val sh = height.toFloat()
+            val short = minOf(sw, sh)
+            val bw = (box[2] - box[0]) * sw
+            val bh = (box[3] - box[1]) * sh
+            val side = (maxOf(bw, bh) * CROP_MARGIN).coerceIn(short * MIN_CROP, short)
+            val x0 = ((box[0] + box[2]) / 2 * sw - side / 2).coerceIn(0f, sw - side)
+            val y0 = ((box[1] + box[3]) / 2 * sh - side / 2).coerceIn(0f, sh - side)
+            val a = BoxMapper.toUpright(x0 / sw, y0 / sh, rotation)
+            val b = BoxMapper.toUpright((x0 + side) / sw, (y0 + side) / sh, rotation)
+            return floatArrayOf(minOf(a.first, b.first), minOf(a.second, b.second), maxOf(a.first, b.first), maxOf(a.second, b.second))
+        }
 
         /** 创建失败（模型损坏、设备不支持等）时抛异常，由调用方退回纯移动检测 */
         fun open(context: Context): ObjectDetector {

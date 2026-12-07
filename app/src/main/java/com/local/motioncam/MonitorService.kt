@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -38,6 +39,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import java.io.File
+import java.util.Locale
+import kotlin.math.abs
 import java.util.Calendar
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -67,6 +70,12 @@ class MonitorService : LifecycleService() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: androidx.camera.core.Camera? = null
+    /** 当前绑定的物理镜头；null 表示默认后置（逻辑相机，用变焦倍数切镜头） */
+    private var boundLensInfo: CameraInfo? = null
+    /** 这台设备可切换的后置镜头，主界面据此生成按钮 */
+    var lensOptions: List<CameraLenses.Lens> = emptyList()
+        private set
     private var preview: Preview? = null
     private var previewSurface: Preview.SurfaceProvider? = null
     private var watermarkEffect: OverlayEffect? = null
@@ -83,6 +92,11 @@ class MonitorService : LifecycleService() {
     @Volatile private var lastDetectAt = 0L
     private var lastDetectErrorAt = 0L
     private var lastHitLogAt = 0L
+    private var lastMissLogAt = 0L
+    private var missCount = 0
+    /** 开了智能过滤时，画面持续有移动却一直没认出人和宠物的起始时刻；0 表示没在累计 */
+    @Volatile private var unrecognizedSince = 0L
+    @Volatile private var unrecognizedLastAt = 0L
     /** 最近一次识别结果，显示在主界面，方便确认识别有没有在工作 */
     @Volatile
     var detectionText: String? = null
@@ -97,6 +111,7 @@ class MonitorService : LifecycleService() {
         RunLog.add(this, RunLog.Kind.RECORD, "$reason，自动关闭时间水印后重新连接相机")
     }
 
+    @Volatile
     var armed = false
         private set
     var cameraError: String? = null
@@ -161,10 +176,12 @@ class MonitorService : LifecycleService() {
         ClipStore.clearCache(this)
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (Build.VERSION.SDK_INT >= 29) {
-            getSystemService(PowerManager::class.java).addThermalStatusListener(ContextCompat.getMainExecutor(this)) {
+            val listener = PowerManager.OnThermalStatusChangedListener {
                 thermalStatus = it
                 checkThermal()
             }
+            thermalListener = listener
+            getSystemService(PowerManager::class.java).addThermalStatusListener(ContextCompat.getMainExecutor(this), listener)
         }
         applySettings()
         startCamera()
@@ -196,14 +213,27 @@ class MonitorService : LifecycleService() {
     override fun onDestroy() {
         main.removeCallbacks(ticker)
         recorder.disarm()
-        detector?.close()
-        detector = null
+        // 先解绑相机，分析线程才不会再收到画面
+        try { cameraProvider?.unbindAll() } catch (_: Exception) {}
         lan?.stop()
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= 29) {
+            val l = thermalListener
+            if (l != null) try { getSystemService(PowerManager::class.java).removeThermalStatusListener(l) } catch (_: Exception) {}
+        }
+        thermalListener = null
         releaseWakeLock()
+        watermarkEffect?.close()
+        watermarkEffect = null
+        // 模型可能在识别中，放到分析线程上关，关完再停线程
+        val d = detector
+        detector = null
+        if (d != null) analysisExecutor.execute { d.close() }
         analysisExecutor.shutdown()
         super.onDestroy()
     }
+
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
 
     // ---------------- 给界面用的接口 ----------------
 
@@ -290,6 +320,33 @@ class MonitorService : LifecycleService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    /** 切换到主界面选中的镜头；没有这颗镜头时不动作 */
+    fun setLens(mode: Settings.LensMode) {
+        if (settings.lensMode == mode) return
+        val target = lensOptions.firstOrNull { it.mode == mode } ?: return
+        settings.lensMode = mode
+        RunLog.add(this, RunLog.Kind.CAMERA, "切换到${lensName(mode)}镜头")
+        // 1x 和长焦是不同的相机，必须重新绑定；正在录的片段会先收尾
+        bindCamera()
+        analyzer.recalibrate()
+    }
+
+    /**
+     * 应用镜头倍数。默认后置相机（info == null）是 1x，不做变焦；
+     * 独立物理镜头本身已经是目标倍数，同样置回 1x。
+     */
+    private fun applyZoom(lens: CameraLenses.Lens?) {
+        val cam = camera ?: return
+        val state = cam.cameraInfo.zoomState.value ?: return
+        val target = if (lens != null && lens.info != null) 1f else (lens?.factor ?: 1f)
+        val r = target.coerceIn(state.minZoomRatio, state.maxZoomRatio)
+        if (abs(r - state.zoomRatio) < 0.01f) return
+        try {
+            cam.cameraControl.setZoomRatio(r)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun bindCamera() {
         val provider = cameraProvider ?: return
         // 换了录像配置要新建 Recorder，先把当前录像收尾
@@ -298,20 +355,39 @@ class MonitorService : LifecycleService() {
 
         var front = settings.frontCamera
         if (!provider.hasCamera(selectorFor(front))) front = !front
-        val selector = selectorFor(front)
-        val cameraInfo = provider.availableCameraInfos.firstOrNull { selector.filter(listOf(it)).isNotEmpty() }
+        // 只用设备开放给应用的后置镜头（光学倍数），不做数字变焦
+        val lenses = if (front) emptyList() else CameraLenses.backLenses(provider)
+        lensOptions = lenses
+        val chosen = lenses.firstOrNull { it.mode == settings.lensMode }
+            ?: lenses.firstOrNull { it.mode == Settings.LensMode.MAIN }
+        if (!front && settings.lensMode != Settings.LensMode.MAIN && chosen?.mode != settings.lensMode) {
+            RunLog.add(this, RunLog.Kind.CAMERA, "这台手机没有向应用开放${lensName(settings.lensMode)}镜头，改用主摄")
+            settings.lensMode = Settings.LensMode.MAIN
+        }
+        // info == null 表示用默认后置相机 + 变焦倍数（逻辑多摄），否则绑独立物理镜头
+        val selector = chosen?.info?.let { CameraLenses.selectorFor(it) } ?: selectorFor(front)
+        val cameraInfo = chosen?.info
+            ?: provider.availableCameraInfos.firstOrNull { selector.filter(listOf(it)).isNotEmpty() }
         analyzer.mirror = front
 
         // 预览和分析都用 4:3，屏蔽区域编辑框与分析画面一一对应
         val ratio43 = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .build()
-        val pv = Preview.Builder().setResolutionSelector(ratio43).build()
-        previewSurface?.let { pv.setSurfaceProvider(it) }
-        val analysis = ImageAnalysis.Builder()
+        val pvBuilder = Preview.Builder().setResolutionSelector(ratio43)
+        val analysisBuilder = ImageAnalysis.Builder()
             .setResolutionSelector(ratio43)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+        val res = effectiveResolution()
+        val fps = effectiveFps()
+        val rec = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(res.quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+            .setTargetVideoEncodingBitRate(Settings.bitRateFor(res, fps))
             .build()
+        val captureBuilder = VideoCapture.Builder(rec)
+        val pv = pvBuilder.build()
+        previewSurface?.let { pv.setSurfaceProvider(it) }
+        val analysis = analysisBuilder.build()
         analysis.setAnalyzer(analysisExecutor) { img ->
             try {
                 lastFrameAt = SystemClock.elapsedRealtime()
@@ -321,13 +397,6 @@ class MonitorService : LifecycleService() {
                 img.close()
             }
         }
-        val res = effectiveResolution()
-        val fps = effectiveFps()
-        val rec = Recorder.Builder()
-            .setQualitySelector(QualitySelector.from(res.quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-            .setTargetVideoEncodingBitRate(Settings.bitRateFor(res, fps))
-            .build()
-        val captureBuilder = VideoCapture.Builder(rec)
         cameraInfo?.let { Settings.pickFrameRange(it.supportedFrameRateRanges, fps) }
             ?.let { captureBuilder.setTargetFrameRate(it) }
         val capture = captureBuilder.build()
@@ -342,23 +411,31 @@ class MonitorService : LifecycleService() {
 
         try {
             provider.unbindAll()
+            var bound: androidx.camera.core.Camera? = null
             var effectUsed = watermarkEffect != null
             try {
-                provider.bindToLifecycle(this, selector, group(true))
+                bound = provider.bindToLifecycle(this, selector, group(true))
             } catch (e: Exception) {
                 // 个别设备不支持叠加效果，退回无水印
                 if (watermarkEffect == null) throw e
                 RunLog.add(this, RunLog.Kind.CAMERA, "水印叠加绑定失败，改为无水印：${e.message}")
                 provider.unbindAll()
-                provider.bindToLifecycle(this, selector, group(false))
+                bound = provider.bindToLifecycle(this, selector, group(false))
                 effectUsed = false
             }
             if (!effectUsed) {
                 watermarkEffect?.close()
                 watermarkEffect = null
             }
+            camera = bound
+            boundLensInfo = chosen?.info
+            // 逻辑相机按倍数切镜头（超广角就是它的变焦下限），物理镜头保持 1x
+            applyZoom(chosen)
+            // 换了镜头或重新绑定，画面内容和之前不同，重建一次背景
+            analyzer.recalibrate()
             RunLog.add(this, RunLog.Kind.CAMERA, "相机已连接：${res.label} ${fps} 帧" +
-                if (effectUsed) "，时间水印" else "")
+                (if (effectUsed) "，时间水印" else "") +
+                chosen?.let { "，${lensName(it.mode)} ${String.format(Locale.US, "%.1f", it.factor)}x" }.orEmpty())
             preview = pv
             recorder.capture = capture
             recorder.videoBitRate = Settings.bitRateFor(res, fps)
@@ -371,6 +448,8 @@ class MonitorService : LifecycleService() {
             cameraError = e.message ?: e.javaClass.simpleName
             RunLog.add(this, RunLog.Kind.CAMERA, "相机启动失败：$cameraError")
             recorder.capture = null
+            camera = null
+            boundLensInfo = null
             lastFrameAt = SystemClock.elapsedRealtime()
         }
         if (wasArmed) recorder.arm()
@@ -400,35 +479,71 @@ class MonitorService : LifecycleService() {
     /** 设置里开了"只识别人和宠物"，并且模型能用 */
     private fun smartFilterActive() = settings.smartFilter && !detectorFailed
 
-    /** 分析线程：移动成立后按间隔跑一次识别，识别到人和宠物才触发录像 */
+    /** 分析线程：移动成立后按间隔跑一次识别（只看运动区域），识别到要找的目标才触发录像 */
     private fun detectOnFrame(image: ImageProxy) {
         if (!smartFilterActive() || !armed) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastDetectAt < DETECT_INTERVAL_MS) return
         lastDetectAt = now
         val d = ensureDetector() ?: return
+        // 用更低的门槛跑识别，日志里能看到"差一点认出来"的情况；是否录像仍按设置里的阈值
+        val threshold = settings.detectThreshold / 100f
+        val floor = minOf(threshold, NEAR_MISS_SCORE)
+        /** 得分达到阈值、且是设置里要找的类别 */
+        fun pick(hits: List<ObjectDetector.Hit>) = hits.firstOrNull { it.score >= threshold && settings.detectWanted(it.label) }
+
+        // 只把发生移动的区域裁出来送进模型：整幅画面缩到 320 像素时远处的目标只有一二十像素，
+        // 裁剪后能放大好几倍。没有运动框（极少见）才退回整幅画面
+        val box = analyzer.lastBox
         val hits = try {
-            d.detect(image, settings.detectThreshold / 100f)
+            if (box != null) d.detect(image, floor, ObjectDetector.cropRect(image, box)) else d.detect(image, floor)
         } catch (e: Exception) {
-            // 识别出错时不要把日志刷满：30 秒最多记一条
-            if (now - lastDetectErrorAt > DETECT_ERROR_LOG_MS) {
-                lastDetectErrorAt = now
-                RunLog.add(this, RunLog.Kind.AI, "识别出错：${e.javaClass.simpleName} ${e.message}")
-            }
+            logDetectError(now, e)
             return
         }
-        val best = hits.firstOrNull()
+        val best = pick(hits)
         detectionText = if (best == null) getString(R.string.detect_none)
         else getString(R.string.detect_hit_fmt, labelName(best.label), (best.score * 100).toInt())
+        val hit = best
         main.post {
-            if (best != null && armed) {
+            if (hit != null && armed) {
+                unrecognizedSince = 0L
                 recorder.onMotion()
                 if (SystemClock.elapsedRealtime() - lastHitLogAt > HIT_LOG_MS) {
                     lastHitLogAt = SystemClock.elapsedRealtime()
                     RunLog.add(this, RunLog.Kind.AI, detectionText ?: "")
                 }
+            } else if (hit == null && armed) {
+                logUnrecognizedMotion(hits.firstOrNull { settings.detectWanted(it.label) })
+                // 开始累计"有移动但没认出"的时长，持续够久就在 tick 里按普通移动录像
+                if (unrecognizedSince == 0L) unrecognizedSince = now
+                unrecognizedLastAt = now
             }
         }
+    }
+
+    /** 识别出错时不要把日志刷满：30 秒最多记一条 */
+    private fun logDetectError(now: Long, e: Exception) {
+        if (now - lastDetectErrorAt > DETECT_ERROR_LOG_MS) {
+            lastDetectErrorAt = now
+            RunLog.add(this, RunLog.Kind.AI, "识别出错：${e.javaClass.simpleName} ${e.message}")
+        }
+    }
+
+    /**
+     * 画面有移动但没认出人和宠物，所以没录像。最多每分钟记一条，
+     * 否则日志里只有"识别到"的记录，查不出该录的为什么没录。
+     */
+    private fun logUnrecognizedMotion(near: ObjectDetector.Hit?) {
+        missCount++
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMissLogAt < MISS_LOG_MS) return
+        lastMissLogAt = now
+        val text = "画面有移动但没认出要找的目标，约每分钟 $missCount 次" +
+            (near?.let { "，最接近的是${labelName(it.label)} ${(it.score * 100).toInt()}%（阈值 ${settings.detectThreshold}%）" }
+                ?: "，画面里没有任何人或宠物的迹象")
+        missCount = 0
+        RunLog.add(this, RunLog.Kind.AI, text)
     }
 
     /** 首次识别时才加载模型（约 100 ms），加载失败后不再重试，记录一次原因 */
@@ -458,17 +573,58 @@ class MonitorService : LifecycleService() {
         else -> label
     }
 
+    private fun lensName(mode: Settings.LensMode) = when (mode) {
+        Settings.LensMode.TELE -> "长焦"
+        else -> "主摄"
+    }
+
     private fun tick() {
         checkSchedule()
         recorder.tick()
+        // 变焦状态可能晚于绑定才就绪，这里补一次（值没变时是空操作）
+        applyZoom(lensOptions.firstOrNull { it.mode == settings.lensMode })
         // 录像中推迟的降级/恢复，录完后补上
         applyDegrade()
+        // 录像画面全黑后关掉了水印，但当时正在录像没重绑：录完后补上
+        if (watermarkBroken && watermarkEffect != null && !recorder.inEvent && cameraProvider != null) bindCamera()
+        refreshClipStats()
+        // 持续有移动却一直没认出人和宠物（离得远、侧身、被挡住）：按普通移动录像，不再干等
+        if (unrecognizedSince != 0L) {
+            val now = SystemClock.elapsedRealtime()
+            when {
+                now - unrecognizedLastAt > UNRECOGNIZED_GAP_MS || recorder.inEvent -> unrecognizedSince = 0L
+                armed && now - unrecognizedSince >= UNRECOGNIZED_FALLBACK_MS -> {
+                    RunLog.add(this, RunLog.Kind.AI,
+                        "持续移动 ${UNRECOGNIZED_FALLBACK_MS / 1000} 秒没认出人和宠物，按移动录像")
+                    unrecognizedSince = 0L
+                    recorder.onMotion()
+                }
+            }
+        }
         // 看门狗：10 秒没有画面（相机被占用、出错）就重新绑定
         if (cameraProvider != null && SystemClock.elapsedRealtime() - lastFrameAt > WATCHDOG_MS && !recorder.inEvent) {
             RunLog.add(this, RunLog.Kind.CAMERA, "10 秒没有画面，重新连接相机")
             bindCamera()
         }
         if (listeners.isNotEmpty()) listeners.forEach { it.onStateChanged() }
+    }
+
+    /** 回放里的段数和占用：每 3 秒在后台扫一次目录，界面线程只读缓存 */
+    @Volatile var clipCount = 0
+        private set
+    @Volatile var clipBytes = 0L
+        private set
+    private var clipScanAt = 0L
+
+    private fun refreshClipStats() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - clipScanAt < 3000L) return
+        clipScanAt = now
+        analysisExecutor.execute {
+            val clips = ClipStore.list(this)
+            clipCount = clips.size
+            clipBytes = clips.sumOf { it.length() }
+        }
     }
 
     private fun checkSchedule() {
@@ -636,10 +792,18 @@ class MonitorService : LifecycleService() {
         private const val WATCHDOG_MS = 10_000L
         /** 识别间隔：移动期间最多每 400 ms 识别一次，控制耗电 */
         private const val DETECT_INTERVAL_MS = 400L
-        /** 识别结果的日志间隔 */
-        private const val HIT_LOG_MS = 5_000L
+        /** 识别结果的日志间隔（只用来确认识别在工作，不用太密） */
+        private const val HIT_LOG_MS = 30_000L
         /** 识别出错时记录日志的间隔 */
         private const val DETECT_ERROR_LOG_MS = 30_000L
+        /** "有移动但没认出"的日志间隔 */
+        private const val MISS_LOG_MS = 60_000L
+        /** 持续有移动却没认出这么久，就按普通移动录像 */
+        private const val UNRECOGNIZED_FALLBACK_MS = 5_000L
+        /** 移动中断超过这么久，重新累计 */
+        private const val UNRECOGNIZED_GAP_MS = 3_000L
+        /** 跑识别时用的最低置信度门槛，只用于日志，不影响是否录像 */
+        private const val NEAR_MISS_SCORE = 0.1f
         private const val HOT_C = 43f
         private const val COOL_C = 38f
         private const val LOW_PCT = 15

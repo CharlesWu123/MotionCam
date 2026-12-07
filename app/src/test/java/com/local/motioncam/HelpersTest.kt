@@ -36,6 +36,34 @@ class HelpersTest {
         assertEquals(1_000_000L, EventRecorder.keepUs(2_000L, 10_500L, 10_000L))
     }
 
+    @Test fun cropRectCentersOnMotionBox() {
+        // 640x480 不旋转：运动框在画面中间，裁剪区是包住它的正方形，中心不变
+        val c = ObjectDetector.cropRect(640, 480, 0, floatArrayOf(0.4f, 0.4f, 0.5f, 0.5f))
+        assertEquals((0.45f).toDouble(), ((c[0] + c[2]) / 2).toDouble(), 1e-4)
+        assertEquals((0.45f).toDouble(), ((c[1] + c[3]) / 2).toDouble(), 1e-4)
+        // 正方形（按像素算）：宽高比例等于 640/480
+        assertEquals(((c[2] - c[0]) * 640).toDouble(), ((c[3] - c[1]) * 480).toDouble(), 1e-3)
+        // 运动框完全落在裁剪区里
+        org.junit.Assert.assertTrue(c[0] <= 0.4f && c[1] <= 0.4f && c[2] >= 0.5f && c[3] >= 0.5f)
+    }
+
+    @Test fun cropRectFollowsRotation() {
+        // 传感器 480x640 转 90 度后是横向 640x480；传感器坐标 (0.5, 0.2) 的正向坐标是 (0.8, 0.5)
+        val c = ObjectDetector.cropRect(480, 640, 90, floatArrayOf(0.45f, 0.15f, 0.55f, 0.25f))
+        assertEquals((0.8f).toDouble(), ((c[0] + c[2]) / 2).toDouble(), 1e-4)
+        assertEquals((0.5f).toDouble(), ((c[1] + c[3]) / 2).toDouble(), 1e-4)
+    }
+
+    @Test fun cropRectStaysInsideFrame() {
+        val c = ObjectDetector.cropRect(640, 480, 0, floatArrayOf(0f, 0f, 0.05f, 0.05f))
+        org.junit.Assert.assertTrue(c[0] >= 0f && c[1] >= 0f)
+        org.junit.Assert.assertTrue(c[2] <= 1f && c[3] <= 1f)
+        // 贴边时裁剪区仍是最小尺寸，不会被压小
+        // 边长 = 短边 480 × 0.35 = 168 像素
+        assertEquals(0.35, (c[3] - c[1]).toDouble(), 1e-4)
+        assertEquals((168.0 / 640), (c[2] - c[0]).toDouble(), 1e-4)
+    }
+
     @Test fun pinLockoutGrowsAndCaps() {
         assertEquals(0L, Settings.pinLockoutMs(0))
         assertEquals(0L, Settings.pinLockoutMs(4))

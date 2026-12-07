@@ -32,7 +32,10 @@ class LanServer(
     private val statusProvider: () -> String,
 ) {
     private var server: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool()
+    private val pool = Executors.newFixedThreadPool(THREADS)
+    /** 同时处理的连接数上限：局域网里任何人都能连，不设上限会被连接数拖垮 */
+    private val slots = java.util.concurrent.Semaphore(THREADS)
+    private val sockets = java.util.concurrent.CopyOnWriteArrayList<Socket>()
     private val liveClients = AtomicInteger(0)
     private val frameLock = Object()
     @Volatile private var frame: ByteArray? = null
@@ -56,6 +59,12 @@ class LanServer(
         pool.execute {
             while (!s.isClosed) {
                 val socket = try { s.accept() } catch (e: Exception) { break }
+                if (!slots.tryAcquire()) {
+                    // 忙不过来就直接断开，不让连接排队占着资源
+                    try { socket.close() } catch (_: Exception) {}
+                    continue
+                }
+                sockets.add(socket)
                 pool.execute { handle(socket) }
             }
         }
@@ -64,6 +73,9 @@ class LanServer(
     fun stop() {
         try { server?.close() } catch (_: Exception) {}
         server = null
+        // 断开所有连接，否则卡在实时画面上的线程会在服务销毁后一直留着
+        sockets.forEach { try { it.close() } catch (_: Exception) {} }
+        sockets.clear()
         synchronized(frameLock) { frameLock.notifyAll() }
     }
 
@@ -84,8 +96,9 @@ class LanServer(
     // ---------------- HTTP ----------------
 
     private fun handle(socket: Socket) {
-        socket.use { sock ->
-            try {
+        try {
+            socket.use { sock ->
+                try {
                 if (!isLocal(sock.inetAddress)) return
                 sock.soTimeout = 15_000
                 val input = sock.getInputStream()
@@ -108,8 +121,12 @@ class LanServer(
                     return
                 }
                 route(path, headers, out)
-            } catch (_: Exception) {
+                } catch (_: Exception) {
+                }
             }
+        } finally {
+            sockets.remove(socket)
+            slots.release()
         }
     }
 
@@ -199,6 +216,12 @@ class LanServer(
     }
 
     private fun serveLive(out: OutputStream) {
+        if (liveClients.get() >= MAX_LIVE_CLIENTS) {
+            val body = "too many live viewers".toByteArray()
+            writeHead(out, 503, "text/plain", body.size.toLong())
+            out.write(body)
+            return
+        }
         liveClients.incrementAndGet()
         try {
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n" +
@@ -358,6 +381,9 @@ class LanServer(
 
     companion object {
         const val PORT = 8080
+        private const val THREADS = 8
+        /** 同时看实时画面的上限，每个都占一个线程 */
+        private const val MAX_LIVE_CLIENTS = 4
         private const val LIVE_INTERVAL_MS = 200L
         private const val COOKIE = "ms"
         private const val SESSION_MS = 30L * 24 * 3600 * 1000

@@ -70,15 +70,19 @@ object ClipMerger {
             muxer.setOrientationHint(rotation(parts.first().file))
 
             // 以第一段的轨道为准建立输出轨道
-            val first = MediaExtractor().apply { setDataSource(parts.first().file.absolutePath) }
             val outTrack = HashMap<String, Int>()
-            for (i in 0 until first.trackCount) {
-                val f = first.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-                val kind = mime.substringBefore('/')
-                if ((kind == "video" || kind == "audio") && kind !in outTrack) outTrack[kind] = muxer.addTrack(f)
+            val first = MediaExtractor()
+            try {
+                first.setDataSource(parts.first().file.absolutePath)
+                for (i in 0 until first.trackCount) {
+                    val f = first.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                    val kind = mime.substringBefore('/')
+                    if ((kind == "video" || kind == "audio") && kind !in outTrack) outTrack[kind] = muxer.addTrack(f)
+                }
+            } finally {
+                first.release()
             }
-            first.release()
             muxer.start()
 
             val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
@@ -86,34 +90,38 @@ object ClipMerger {
             var offsetUs = 0L
             var videoSamples = 0
             for (part in parts) {
-                val ex = MediaExtractor().apply { setDataSource(part.file.absolutePath) }
-                val trackKind = HashMap<Int, String>()
-                for (i in 0 until ex.trackCount) {
-                    val kind = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.substringBefore('/') ?: continue
-                    if (kind in outTrack && kind !in trackKind.values) {
-                        ex.selectTrack(i)
-                        trackKind[i] = kind
-                    }
-                }
-                ex.seekTo(part.fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 var startUs = -1L
                 var lastUs = 0L
-                while (true) {
-                    val size = ex.readSampleData(buffer, 0)
-                    if (size < 0) break
-                    val kind = trackKind[ex.sampleTrackIndex]
-                    val t = ex.sampleTime
-                    // 以第一帧视频的时间为本段起点，起点之前的音频丢掉
-                    if (startUs < 0 && kind == "video") startUs = t
-                    if (startUs >= 0 && kind != null && t >= startUs && (t - startUs) <= part.toUs) {
-                        info.set(0, size, offsetUs + (t - startUs), ex.sampleFlags.toCodecFlags())
-                        muxer.writeSampleData(outTrack[kind]!!, buffer, info)
-                        if (kind == "video") videoSamples++
-                        lastUs = maxOf(lastUs, t - startUs)
+                val ex = MediaExtractor()
+                try {
+                    ex.setDataSource(part.file.absolutePath)
+                    val trackKind = HashMap<Int, String>()
+                    for (i in 0 until ex.trackCount) {
+                        val kind = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.substringBefore('/') ?: continue
+                        if (kind in outTrack && kind !in trackKind.values) {
+                            ex.selectTrack(i)
+                            trackKind[i] = kind
+                        }
                     }
-                    ex.advance()
+                    ex.seekTo(part.fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    while (true) {
+                        val size = ex.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        val kind = trackKind[ex.sampleTrackIndex]
+                        val t = ex.sampleTime
+                        // 以第一帧视频的时间为本段起点，起点之前的音频丢掉
+                        if (startUs < 0 && kind == "video") startUs = t
+                        if (startUs >= 0 && kind != null && t >= startUs && (t - startUs) <= part.toUs) {
+                            info.set(0, size, offsetUs + (t - startUs), ex.sampleFlags.toCodecFlags())
+                            muxer.writeSampleData(outTrack[kind]!!, buffer, info)
+                            if (kind == "video") videoSamples++
+                            lastUs = maxOf(lastUs, t - startUs)
+                        }
+                        ex.advance()
+                    }
+                } finally {
+                    ex.release()
                 }
-                ex.release()
                 part.srcStartUs = maxOf(0L, startUs)
                 part.outStartUs = offsetUs
                 offsetUs += lastUs + FRAME_GAP_US

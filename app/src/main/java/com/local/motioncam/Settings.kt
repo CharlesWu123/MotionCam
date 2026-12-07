@@ -51,6 +51,24 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("show_box", false)
         set(v) = prefs.edit().putBoolean("show_box", v).apply()
 
+    /**
+     * 使用哪颗镜头。有些机型把超广角、长焦作为独立相机开放给应用，
+     * 直接绑定这颗就等价于光学变焦，不用裁切放大。
+     */
+    var lensMode: LensMode
+        get() = LensMode.fromKey(prefs.getString("lens_mode", LensMode.MAIN.key))
+        set(v) = prefs.edit().putString("lens_mode", v.key).apply()
+
+    enum class LensMode(val key: String) {
+        MAIN("main"), WIDE("wide"), TELE("tele");
+
+        companion object {
+            /** 旧版本存过 wide（超广角），已不再提供，回落到主摄 */
+            fun fromKey(key: String?) = values().firstOrNull { it.key == key && it != WIDE } ?: MAIN
+        }
+    }
+
+
     var alertVibrate: Boolean
         get() = prefs.getBoolean("alert_vibrate", false)
         set(v) = prefs.edit().putBoolean("alert_vibrate", v).apply()
@@ -127,6 +145,22 @@ class Settings(context: Context) {
         get() = prefs.getInt("detect_threshold", 50)
         set(v) = prefs.edit().putInt("detect_threshold", v.coerceIn(20, 90)).apply()
 
+    /** 开了智能过滤时要识别的目标：人和宠物可以分开选 */
+    var detectPerson: Boolean
+        get() = prefs.getBoolean("detect_person", true)
+        set(v) = prefs.edit().putBoolean("detect_person", v).apply()
+
+    var detectPet: Boolean
+        get() = prefs.getBoolean("detect_pet", true)
+        set(v) = prefs.edit().putBoolean("detect_pet", v).apply()
+
+    /** 某个识别类别是否在要识别的范围内 */
+    fun detectWanted(label: String): Boolean = when (label) {
+        "person" -> detectPerson
+        "cat", "dog" -> detectPet
+        else -> false
+    }
+
     /** 屏蔽区域：ZONE_COLS x ZONE_ROWS 个字符，'1' 为不检测（竖屏画面坐标） */
     var zoneMask: String
         get() = prefs.getString("zone_mask", null)?.takeIf { it.length == ZONE_COLS * ZONE_ROWS }
@@ -143,7 +177,7 @@ class Settings(context: Context) {
     val videoBitRate: Int get() = bitRateFor(resolution, fps)
 
     /** 相机配置签名，变化时需要重新绑定相机 */
-    val cameraSignature: String get() = "${resolution.key}/$fps/$frontCamera/$watermark"
+    val cameraSignature: String get() = "${resolution.key}/$fps/$frontCamera/$watermark/${lensMode.key}"
 
     enum class Resolution(val key: String, val label: String, val width: Int, val height: Int, val quality: Quality) {
         SD("sd", "480P", 720, 480, Quality.SD),
@@ -170,7 +204,7 @@ class Settings(context: Context) {
 
         val FPS_OPTIONS = listOf(10, 15, 24, 30, 60)
         /** 识别严格程度：置信度阈值（百分数） */
-        val DETECT_OPTIONS = listOf(30, 50, 70)
+        val DETECT_OPTIONS = listOf(20, 30, 50, 70)
         val LIMIT_OPTIONS_GB = listOf(1, 2, 5, 10, 20, 50, 100)
         val PRE_ROLL_OPTIONS = listOf(0, 2, 3, 5)
         const val ZONE_COLS = 12
@@ -198,8 +232,13 @@ class Settings(context: Context) {
         fun checkPin(pin: String, stored: String): Boolean {
             val parts = stored.split(":")
             if (parts.size != 2) return false
-            val salt = parts[0].chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-            return java.security.MessageDigest.isEqual(sha256(salt, pin).toByteArray(), parts[1].toByteArray())
+            // 存储里的哈希损坏时按不匹配处理，不能让解锁页面反复崩溃
+            return try {
+                val salt = parts[0].chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                java.security.MessageDigest.isEqual(sha256(salt, pin).toByteArray(), parts[1].toByteArray())
+            } catch (_: Exception) {
+                false
+            }
         }
 
         private fun sha256(salt: ByteArray, pin: String): String {

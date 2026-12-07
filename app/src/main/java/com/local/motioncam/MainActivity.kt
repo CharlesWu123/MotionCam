@@ -24,6 +24,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipDrawable
 import com.google.android.material.progressindicator.LinearProgressIndicator
 
 class MainActivity : AppCompatActivity(), MonitorService.Listener {
@@ -41,6 +43,10 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
     private lateinit var zoneEditor: ZoneEditorView
     private lateinit var blackOverlay: View
     private lateinit var blackStatus: TextView
+    private lateinit var lensScroll: View
+    private lateinit var lensGroup: com.google.android.material.chip.ChipGroup
+    /** 已经按这组镜头生成过按钮，避免每秒重建 */
+    private var builtLensKey = ""
     private val normalViews by lazy {
         listOf(R.id.topPanel, R.id.sideTools, R.id.bottomBar).map { findViewById<View>(it) }
     }
@@ -57,6 +63,8 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
             service = s
             s.addListener(this@MainActivity)
             s.attachPreview(previewView.surfaceProvider)
+            // 从设置页回来时 onResume 里 service 还是空的（绑定回调总是晚于 onResume），在这里补一次
+            s.applySettings()
             if (intent.getBooleanExtra(App.EXTRA_AUTO_START, false) && settings.armed && !s.armed) s.setArmed(true)
             onStateChanged()
         }
@@ -97,6 +105,8 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
         zoneEditor = findViewById(R.id.zoneEditor)
         blackOverlay = findViewById(R.id.blackOverlay)
         blackStatus = findViewById(R.id.blackStatus)
+        lensScroll = findViewById(R.id.lensScroll)
+        lensGroup = findViewById(R.id.lensGroup)
 
         armButton.setOnClickListener { service?.let { it.setArmed(!it.armed) } }
         findViewById<MaterialButton>(R.id.clipsButton).setOnClickListener {
@@ -149,6 +159,8 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
             it.removeListener(this)
         }
         service = null
+        recBlink?.cancel()
+        recBlink = null
         if (bound) {
             unbindService(connection)
             bound = false
@@ -165,7 +177,18 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
     override fun onStateChanged() {
         val s = service ?: return
         val rec = s.inEvent
-        recDot.visibility = if (rec) View.VISIBLE else View.GONE
+        // 状态点常驻：录像红色闪烁，监控中品牌色，定时待命琥珀色，空闲半透明
+        recDot.visibility = View.VISIBLE
+        recDot.backgroundTintList = android.content.res.ColorStateList.valueOf(
+            ContextCompat.getColor(
+                this, when {
+                    rec -> R.color.rec_red
+                    s.armed -> R.color.brand
+                    settings.scheduleEnabled -> R.color.state_scheduled
+                    else -> R.color.state_idle
+                }
+            )
+        )
         if (rec && recBlink == null) {
             recBlink = ObjectAnimator.ofFloat(recDot, View.ALPHA, 1f, 0.2f).apply {
                 duration = 600
@@ -196,11 +219,12 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
         if (settings.preRollSec > 0) config.add(getString(R.string.pre_roll_short_fmt, settings.preRollSec))
         if (settings.smartFilter) config.add(s.detectionText ?: getString(R.string.detect_idle))
         configText.text = config.joinToString(" · ")
+        refreshLensButtons(s)
 
-        val clips = ClipStore.list(this)
+        // 段数和占用由服务在后台定时统计，不在界面线程每秒扫一遍目录
         storageText.text = getString(
-            R.string.storage_fmt, clips.size,
-            ClipStore.formatSize(clips.sumOf { it.length() }),
+            R.string.storage_fmt, s.clipCount,
+            ClipStore.formatSize(s.clipBytes),
             ClipStore.formatSize(settings.limitBytes)
         )
 
@@ -212,6 +236,62 @@ class MainActivity : AppCompatActivity(), MonitorService.Listener {
         if (!s.charging && s.armed) warnings.add(getString(R.string.warn_unplugged_short))
         bannerText.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
         bannerText.text = warnings.joinToString("\n")
+    }
+
+    /**
+     * 镜头按钮：只列出设备开放给应用的物理镜头（0.5x / 1x / 3x…），
+     * 切换就是换镜头，等价于相机 App 的光学变焦，不做数字裁切。
+     * 只有一颗镜头时整行隐藏。
+     */
+    private fun refreshLensButtons(s: MonitorService) {
+        val options = s.lensOptions
+        if (options.size < 2) {
+            lensScroll.visibility = View.GONE
+            return
+        }
+        lensScroll.visibility = View.VISIBLE
+        val key = options.joinToString("/") { "${it.mode.key}:${it.factor}" }
+        if (key != builtLensKey) {
+            builtLensKey = key
+            lensGroup.removeAllViews()
+            options.forEach { lens ->
+                lensGroup.addView(lensChip(lens))
+            }
+        }
+        val active = options.firstOrNull { it.mode == settings.lensMode } ?: options.first()
+        markLensChecked(active.mode)
+    }
+
+    private fun lensChip(lens: CameraLenses.Lens): Chip = Chip(this).apply {
+        setChipDrawable(ChipDrawable.createFromAttributes(
+            this@MainActivity, null, 0,
+            com.google.android.material.R.style.Widget_Material3_Chip_Filter
+        ))
+        text = formatFactor(lens.factor)
+        isCheckable = true
+        isCheckedIconVisible = false
+        textSize = 14f
+        chipMinHeight = 34 * resources.displayMetrics.density
+        tag = lens.mode
+        setOnClickListener {
+            service?.setLens(lens.mode)
+            markLensChecked(lens.mode)
+        }
+    }
+
+    /** 0.6x / 1x / 2x：小于 1 保留一位小数；接近整数就取整，否则保留一位（如 2.1x） */
+    private fun formatFactor(factor: Float): String = when {
+        factor < 1f -> String.format(java.util.Locale.US, "%.1fx", factor)
+        kotlin.math.abs(factor - Math.round(factor)) < 0.2f ->
+            String.format(java.util.Locale.US, "%.0fx", factor)
+        else -> String.format(java.util.Locale.US, "%.1fx", factor)
+    }
+
+    private fun markLensChecked(mode: Settings.LensMode) {
+        for (i in 0 until lensGroup.childCount) {
+            val chip = lensGroup.getChildAt(i) as? Chip ?: continue
+            chip.isChecked = chip.tag == mode
+        }
     }
 
     override fun onMotion(motion: Boolean, ratio: Float, threshold: Float) {
